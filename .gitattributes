@@ -2,3 +2,6 @@
 *.patch -text
 * text=auto eol=lf
 *.png binary
+
+# Windows batch files need CRLF line endings: keep them byte-exact
+*.bat -text

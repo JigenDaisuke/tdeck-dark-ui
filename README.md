@@ -40,7 +40,14 @@ Versioni di riferimento:
 | meshtastic/firmware | `0ec0660559f9d74762f78e1c9e9b9a8b5436cfda` |
 | meshtastic/device-ui | `38cd6a53027349948781767ea0e0aa8bf5079b2f` |
 
-## Installazione (in breve)
+## Installazione facile su Windows
+
+1. Installa **Git for Windows**, **Visual Studio Code** e l'estensione **PlatformIO IDE**.
+2. Scarica [`scripts/prepara-windows.bat`](https://github.com/JigenDaisuke/tdeck-dark-ui/raw/main/scripts/prepara-windows.bat) e aprilo con un doppio clic:
+   prepara tutto in `C:\meshtastic` (firmware, device-ui e patch applicate).
+3. In VS Code apri la cartella `C:\meshtastic\firmware`, scegli l'ambiente **`t-deck-mtdark`** e compila.
+
+## Installazione (in breve, da terminale)
 
 ```bash
 # le tre cartelle devono stare una accanto all'altra
