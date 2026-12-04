@@ -198,6 +198,20 @@ class MtDarkUI
     bool nodesDirty = true;
     uint32_t nodesRefreshedAt = 0;
     lv_obj_t *nodeList = nullptr;
+    struct NodeRow {
+        lv_obj_t *row = nullptr, *name = nullptr, *badge = nullptr, *badgeLbl = nullptr, *sub = nullptr, *snr = nullptr,
+                 *right = nullptr;
+        uint32_t num = 0;
+        int8_t infra = -2;       // cached badge style: -1 none, 0 client, 1 infrastructure
+        uint32_t snrColor = 0;   // cached SNR colour
+        bool badgeUnplaced = true;
+    };
+    std::vector<NodeRow> nodeRows; // pooled rows, reused across refreshes
+    std::vector<uint32_t> rowOrder;
+    size_t visibleRows = 0;
+    lv_obj_t *nodeEmpty = nullptr;
+    NodeRow &makeNodeRow();
+    void fillNodeRow(NodeRow &r, const NodeView &n);
     double ownLat = 0, ownLon = 0;
     bool ownPosValid = false;
 

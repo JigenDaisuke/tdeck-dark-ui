@@ -67,6 +67,18 @@ Guida passo-passo per Windows (VS Code + PlatformIO), comandi da tastiera e dett
 | `screenshots/` | schermate 640×480 (render ×2 del display 320×240) |
 | `docs/` | guida completa in italiano |
 
+## Prestazioni
+
+La UI è pensata per l'ESP32-S3: gli oggetti grafici vengono creati una volta sola e poi si
+aggiornano solo i testi che cambiano davvero. Misure sul banco di prova (stesso codice, PC):
+
+| Operazione | Prima | Ora |
+|---|---|---|
+| Aggiornamento lista nodi (60 nodi) | 6 067 µs | 105 µs |
+| Pixel inviati al display per aggiornamento lista | 51 238 | 5 610 |
+| Barra di stato con valori invariati | 94 µs | 3 µs |
+| Cambio scheda | 1 770 µs | 613 µs |
+
 ## Come funziona lo spettro
 
 La UI non tocca mai la radio. Quando la scheda SCAN è aperta chiede uno sweep al firmware, che lo

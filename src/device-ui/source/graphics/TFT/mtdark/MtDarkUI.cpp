@@ -131,6 +131,21 @@ static lv_color_t snrColor(float snr)
     return col::red();
 }
 
+/** set a label's text only if it differs: an unchanged lv_label_set_text still re-lays out and redraws */
+static bool setText(lv_obj_t *l, const char *t)
+{
+    if (!l || strcmp(lv_label_get_text(l), t) == 0)
+        return false;
+    lv_label_set_text(l, t);
+    return true;
+}
+
+static void setTextColor(lv_obj_t *o, lv_color_t c)
+{
+    if (!lv_color_eq(lv_obj_get_style_text_color(o, LV_PART_MAIN), c))
+        lv_obj_set_style_text_color(o, c, 0);
+}
+
 static void noPad(lv_obj_t *o)
 {
     lv_obj_set_style_pad_all(o, 0, 0);
@@ -347,10 +362,11 @@ void MtDarkUI::setBattery(int percent, bool powered)
         return;
     const char *icon = LV_SYMBOL_BATTERY_EMPTY;
     lv_color_t c = col::red();
+    char txt[8];
     if (powered && percent > 100) {
         icon = LV_SYMBOL_CHARGE;
         c = col::emerald();
-        lv_label_set_text(lblBatt, "USB");
+        snprintf(txt, sizeof(txt), "USB");
     } else {
         percent = std::clamp(percent, 0, 100);
         if (percent >= 80)
@@ -362,23 +378,26 @@ void MtDarkUI::setBattery(int percent, bool powered)
         else if (percent >= 10)
             icon = LV_SYMBOL_BATTERY_1;
         c = percent >= 30 ? col::emerald() : (percent >= 10 ? col::amber() : col::red());
-        lv_label_set_text_fmt(lblBatt, "%d%%", percent);
+        snprintf(txt, sizeof(txt), "%d%%", percent);
     }
-    lv_label_set_text(battIcon, icon);
-    lv_obj_set_style_text_color(battIcon, c, 0);
-    relayoutStatusRight(battIcon, lblBatt, pill, lblGps);
+    setText(battIcon, icon);
+    setTextColor(battIcon, c);
+    if (setText(lblBatt, txt))
+        relayoutStatusRight(battIcon, lblBatt, pill, lblGps);
 }
 
 void MtDarkUI::setGps(int sats, bool fix)
 {
     if (!lblGps)
         return;
+    char txt[16];
     if (sats < 0)
-        lv_label_set_text(lblGps, LV_SYMBOL_GPS " -");
+        snprintf(txt, sizeof(txt), LV_SYMBOL_GPS " -");
     else
-        lv_label_set_text_fmt(lblGps, LV_SYMBOL_GPS " %d", sats);
-    lv_obj_set_style_text_color(lblGps, fix ? col::emerald() : col::muted(), 0);
-    relayoutStatusRight(battIcon, lblBatt, pill, lblGps);
+        snprintf(txt, sizeof(txt), LV_SYMBOL_GPS " %d", sats);
+    setTextColor(lblGps, fix ? col::emerald() : col::muted());
+    if (setText(lblGps, txt))
+        relayoutStatusRight(battIcon, lblBatt, pill, lblGps);
 }
 
 void MtDarkUI::setPill(const char *txt, lv_color_t fg, lv_color_t bg)
@@ -389,8 +408,9 @@ void MtDarkUI::setPill(const char *txt, lv_color_t fg, lv_color_t bg)
         lv_label_set_text(lblPill, txt);
         relayoutStatusRight(battIcon, lblBatt, pill, lblGps);
     }
-    lv_obj_set_style_text_color(lblPill, fg, 0);
-    lv_obj_set_style_bg_color(pill, bg, 0);
+    setTextColor(lblPill, fg);
+    if (!lv_color_eq(lv_obj_get_style_bg_color(pill, LV_PART_MAIN), bg))
+        lv_obj_set_style_bg_color(pill, bg, 0);
 }
 
 void MtDarkUI::flashRadio(RadioState state)
@@ -504,11 +524,9 @@ void MtDarkUI::rebuildGroup()
     for (lv_obj_t *o : tabFocus[current])
         if (!lv_obj_is_hidden(o))
             lv_group_add_obj(group, o);
-    if (current == TabNodes && nodeList) {
-        uint32_t cnt = lv_obj_get_child_count(nodeList);
-        for (uint32_t i = 0; i < cnt; i++)
-            lv_group_add_obj(group, lv_obj_get_child(nodeList, i));
-    }
+    if (current == TabNodes)
+        for (size_t i = 0; i < visibleRows && i < nodeRows.size(); i++)
+            lv_group_add_obj(group, nodeRows[i].row);
 
     if (current == TabChat && chatInput) {
         lv_group_focus_obj(chatInput);
@@ -694,8 +712,8 @@ void MtDarkUI::setChannelUtil(float percent)
         return;
     char b[16];
     snprintf(b, sizeof(b), "%.1f", (double)percent);
-    lv_label_set_text(lblChUtil, b);
-    lv_obj_set_style_text_color(lblChUtil, percent < 25 ? col::cyan() : (percent < 40 ? col::amber() : col::red()), 0);
+    setText(lblChUtil, b);
+    setTextColor(lblChUtil, percent < 25 ? col::cyan() : (percent < 40 ? col::amber() : col::red()));
 }
 
 void MtDarkUI::setLastSnr(float snr)
@@ -704,8 +722,8 @@ void MtDarkUI::setLastSnr(float snr)
         return;
     char b[16];
     fmtSnr(b, sizeof(b), snr, false);
-    lv_label_set_text(lblSnr, b);
-    lv_obj_set_style_text_color(lblSnr, snrColor(snr), 0);
+    setText(lblSnr, b);
+    setTextColor(lblSnr, snrColor(snr));
 }
 
 void MtDarkUI::updateHomeNodes()
@@ -720,8 +738,11 @@ void MtDarkUI::updateHomeNodes()
         if (epoch && kv.second.lastHeard && epoch - kv.second.lastHeard < 2 * 3600)
             online++;
     }
-    lv_label_set_text_fmt(lblNodes, "%u", online);
-    lv_label_set_text_fmt(lblNodesSub, "/ %u", total);
+    char b[16];
+    snprintf(b, sizeof(b), "%u", online);
+    setText(lblNodes, b);
+    snprintf(b, sizeof(b), "/ %u", total);
+    setText(lblNodesSub, b);
 }
 
 // ============================================================================ CHAT
@@ -1038,6 +1059,115 @@ void MtDarkUI::setOwnPosition(double lat, double lon, bool valid)
     nodesDirty = true;
 }
 
+// One reusable row per visible node: created once, then only its texts/colours change.
+// Rebuilding ~300 LVGL objects every refresh cost 100-200 ms on the ESP32-S3.
+void MtDarkUI::fillNodeRow(NodeRow &r, const NodeView &n)
+{
+    r.num = n.num;
+    lv_obj_set_user_data(r.row, (void *)(uintptr_t)n.num);
+
+    const char *name = !n.longName.empty() ? n.longName.c_str() : (!n.shortName.empty() ? n.shortName.c_str() : "?");
+    const bool nameChanged = setText(r.name, name);
+
+    const bool hasRole = !n.role.empty();
+    const int8_t infra =
+        !hasRole ? -1 : (n.role.find("ROUTER") != std::string::npos || n.role.find("REPEATER") != std::string::npos ? 1 : 0);
+    if (infra != r.infra) {
+        r.infra = infra;
+        lv_obj_set_hidden(r.badge, infra < 0);
+        if (infra >= 0) {
+            lv_obj_set_style_border_color(r.badge, infra ? col::cyan() : col::muted(), 0);
+            lv_obj_set_style_bg_color(r.badge, infra ? col::cyanDim() : col::slate(), 0);
+            lv_obj_set_style_text_color(r.badgeLbl, infra ? col::cyan() : col::muted(), 0);
+        }
+    }
+    const bool roleChanged = hasRole && setText(r.badgeLbl, n.role.c_str());
+    if (hasRole && (nameChanged || roleChanged || r.badgeUnplaced)) {
+        lv_obj_update_layout(r.row);
+        lv_obj_align_to(r.badge, r.name, LV_ALIGN_OUT_RIGHT_MID, 6, 0);
+        r.badgeUnplaced = false;
+    }
+
+    char ago[12], hops[12], buf[64];
+    fmtAgo(ago, sizeof(ago), epoch, n.lastHeard);
+    if (n.hops == 0xFF)
+        snprintf(hops, sizeof(hops), "? hop");
+    else
+        snprintf(hops, sizeof(hops), "%u hop", n.hops);
+    snprintf(buf, sizeof(buf), "!%08x • %s • %s", (unsigned)n.num, hops, ago);
+    setText(r.sub, buf);
+
+    fmtSnr(buf, sizeof(buf), n.snr, true);
+    setText(r.snr, buf);
+    const uint32_t sc = lv_color_to_u32(snrColor(n.snr));
+    if (sc != r.snrColor) {
+        r.snrColor = sc;
+        lv_obj_set_style_text_color(r.snr, snrColor(n.snr), 0);
+    }
+
+    char dist[20] = "-- km", batt[12] = "--";
+    if (ownPosValid && n.hasPos) {
+        double km = haversineKm(ownLat, ownLon, n.lat, n.lon);
+        snprintf(dist, sizeof(dist), km < 10 ? "%.2f km" : "%.1f km", km);
+    }
+    if (n.battery > 100)
+        snprintf(batt, sizeof(batt), "USB");
+    else if (n.battery >= 0)
+        snprintf(batt, sizeof(batt), "%d%%", n.battery);
+    snprintf(buf, sizeof(buf), "%s • %s", dist, batt);
+    setText(r.right, buf);
+}
+
+MtDarkUI::NodeRow &MtDarkUI::makeNodeRow()
+{
+    NodeRow r;
+    r.row = lv_button_create(nodeList);
+    lv_obj_remove_style_all(r.row);
+    lv_obj_add_style(r.row, &stCard, 0);
+    lv_obj_add_style(r.row, &stFocus, LV_STATE_FOCUS_KEY);
+    lv_obj_set_style_bg_color(r.row, col::cardActive(), LV_STATE_FOCUS_KEY);
+    lv_obj_set_style_pad_hor(r.row, 8, 0);
+    lv_obj_set_style_pad_ver(r.row, 5, 0);
+    lv_obj_set_size(r.row, IN_W - 4, 42);
+    lv_obj_set_scrollable(r.row, false);
+    lv_obj_add_event_cb(r.row, onKey, LV_EVENT_KEY, this);
+    lv_obj_add_event_cb(
+        r.row,
+        [](lv_event_t *e) {
+            MtDarkUI &ui = MtDarkUI::instance();
+            ui.radarSel = (uint32_t)(uintptr_t)lv_obj_get_user_data(lv_event_get_target_obj(e));
+            ui.switchTab(TabRadar);
+        },
+        LV_EVENT_CLICKED, nullptr);
+
+    r.name = makeLabel(r.row, F14, col::text(), "");
+    lv_label_set_long_mode(r.name, LV_LABEL_LONG_MODE_DOTS);
+    lv_obj_set_style_max_width(r.name, 150, 0);
+    lv_obj_set_width(r.name, LV_SIZE_CONTENT);
+    lv_obj_align(r.name, LV_ALIGN_TOP_LEFT, 0, -2);
+
+    r.badge = lv_obj_create(r.row);
+    lv_obj_remove_style_all(r.badge);
+    lv_obj_set_size(r.badge, LV_SIZE_CONTENT, 14);
+    lv_obj_set_style_pad_hor(r.badge, 4, 0);
+    lv_obj_set_style_radius(r.badge, 3, 0);
+    lv_obj_set_style_border_width(r.badge, 1, 0);
+    lv_obj_set_style_bg_opa(r.badge, LV_OPA_COVER, 0);
+    lv_obj_set_hidden(r.badge, true);
+    r.badgeLbl = makeLabel(r.badge, F10, col::muted(), "");
+    lv_obj_center(r.badgeLbl);
+
+    r.sub = makeLabel(r.row, F10, col::muted(), "");
+    lv_obj_align(r.sub, LV_ALIGN_BOTTOM_LEFT, 0, 1);
+    r.snr = makeLabel(r.row, F14, col::muted(), "");
+    lv_obj_align(r.snr, LV_ALIGN_TOP_RIGHT, 0, -2);
+    r.right = makeLabel(r.row, F10, col::muted(), "");
+    lv_obj_align(r.right, LV_ALIGN_BOTTOM_RIGHT, 0, 1);
+
+    nodeRows.push_back(r);
+    return nodeRows.back();
+}
+
 void MtDarkUI::refreshNodesList()
 {
     nodesDirty = false;
@@ -1046,113 +1176,56 @@ void MtDarkUI::refreshNodesList()
     if (!nodeList)
         return;
 
-    std::vector<const NodeView *> sorted;
-    for (auto &kv : nodes)
-        if (kv.first != ownNode)
-            sorted.push_back(&kv.second);
-    std::sort(sorted.begin(), sorted.end(), [](const NodeView *a, const NodeView *b) { return a->lastHeard > b->lastHeard; });
-    if (sorted.size() > MAX_NODE_ROWS)
-        sorted.resize(MAX_NODE_ROWS);
-
-    // keep the focused row across rebuilds
-    uint32_t focusedNum = 0;
+    // order: most recently heard first - but while the user is moving through the list keep the
+    // current order, so the row under the cursor does not change identity
     lv_obj_t *f = group ? lv_group_get_focused(group) : nullptr;
-    if (f && lv_obj_get_parent(f) == nodeList)
-        focusedNum = (uint32_t)(uintptr_t)lv_obj_get_user_data(f);
-    int32_t scrollY = lv_obj_get_scroll_y(nodeList);
-
-    lv_obj_clean(nodeList);
-    lv_obj_t *refocus = nullptr;
-    for (const NodeView *n : sorted) {
-        lv_obj_t *row = lv_button_create(nodeList);
-        lv_obj_remove_style_all(row);
-        lv_obj_add_style(row, &stCard, 0);
-        lv_obj_add_style(row, &stFocus, LV_STATE_FOCUS_KEY);
-        lv_obj_set_style_bg_color(row, col::cardActive(), LV_STATE_FOCUS_KEY);
-        lv_obj_set_style_pad_hor(row, 8, 0);
-        lv_obj_set_style_pad_ver(row, 5, 0);
-        lv_obj_set_size(row, IN_W - 4, 42);
-        lv_obj_set_scrollable(row, false);
-        lv_obj_set_user_data(row, (void *)(uintptr_t)n->num);
-        lv_obj_add_event_cb(row, onKey, LV_EVENT_KEY, this);
-        lv_obj_add_event_cb(
-            row,
-            [](lv_event_t *e) {
-                MtDarkUI &ui = MtDarkUI::instance();
-                ui.radarSel = (uint32_t)(uintptr_t)lv_obj_get_user_data(lv_event_get_target_obj(e));
-                ui.switchTab(TabRadar);
-            },
-            LV_EVENT_CLICKED, nullptr);
-
-        const char *name = !n->longName.empty() ? n->longName.c_str() : (!n->shortName.empty() ? n->shortName.c_str() : "?");
-        lv_obj_t *ln = makeLabel(row, F14, col::text(), name);
-        lv_label_set_long_mode(ln, LV_LABEL_LONG_MODE_DOTS);
-        lv_obj_set_style_max_width(ln, 150, 0);
-        lv_obj_set_width(ln, LV_SIZE_CONTENT);
-        lv_obj_align(ln, LV_ALIGN_TOP_LEFT, 0, -2);
-
-        if (!n->role.empty()) {
-            bool infra = n->role.find("ROUTER") != std::string::npos || n->role.find("REPEATER") != std::string::npos;
-            lv_obj_t *rb = lv_obj_create(row);
-            lv_obj_remove_style_all(rb);
-            lv_obj_set_size(rb, LV_SIZE_CONTENT, 14);
-            lv_obj_set_style_pad_hor(rb, 4, 0);
-            lv_obj_set_style_radius(rb, 3, 0);
-            lv_obj_set_style_border_width(rb, 1, 0);
-            lv_obj_set_style_border_color(rb, infra ? col::cyan() : col::muted(), 0);
-            lv_obj_set_style_bg_opa(rb, LV_OPA_COVER, 0);
-            lv_obj_set_style_bg_color(rb, infra ? col::cyanDim() : col::slate(), 0);
-            lv_obj_t *rl = makeLabel(rb, F10, infra ? col::cyan() : col::muted(), n->role.c_str());
-            lv_obj_center(rl);
-            lv_obj_update_layout(ln);
-            lv_obj_align_to(rb, ln, LV_ALIGN_OUT_RIGHT_MID, 6, 0);
-        }
-
-        char ago[12], hops[12], sub[64];
-        fmtAgo(ago, sizeof(ago), epoch, n->lastHeard);
-        if (n->hops == 0xFF)
-            snprintf(hops, sizeof(hops), "? hop");
-        else
-            snprintf(hops, sizeof(hops), "%u hop", n->hops);
-        snprintf(sub, sizeof(sub), "!%08x • %s • %s", (unsigned)n->num, hops, ago);
-        lv_obj_t *ls = makeLabel(row, F10, col::muted(), sub);
-        lv_obj_align(ls, LV_ALIGN_BOTTOM_LEFT, 0, 1);
-
-        char snr[16];
-        fmtSnr(snr, sizeof(snr), n->snr, true);
-        lv_obj_t *lsnr = makeLabel(row, F14, snrColor(n->snr), snr);
-        lv_obj_align(lsnr, LV_ALIGN_TOP_RIGHT, 0, -2);
-
-        char dist[20] = "-- km", batt[12] = "--", right[40];
-        if (ownPosValid && n->hasPos) {
-            double km = haversineKm(ownLat, ownLon, n->lat, n->lon);
-            snprintf(dist, sizeof(dist), km < 10 ? "%.2f km" : "%.1f km", km);
-        }
-        if (n->battery > 100)
-            snprintf(batt, sizeof(batt), "USB");
-        else if (n->battery >= 0)
-            snprintf(batt, sizeof(batt), "%d%%", n->battery);
-        snprintf(right, sizeof(right), "%s • %s", dist, batt);
-        lv_obj_t *lr = makeLabel(row, F10, col::muted(), right);
-        lv_obj_align(lr, LV_ALIGN_BOTTOM_RIGHT, 0, 1);
-
-        if (n->num == focusedNum)
-            refocus = row;
+    const bool browsing = f && lv_obj_get_parent(f) == nodeList;
+    std::vector<uint32_t> order;
+    if (browsing) {
+        for (uint32_t num : rowOrder)
+            if (nodes.count(num))
+                order.push_back(num);
+        for (auto &kv : nodes)
+            if (kv.first != ownNode && std::find(order.begin(), order.end(), kv.first) == order.end())
+                order.push_back(kv.first);
+    } else {
+        for (auto &kv : nodes)
+            if (kv.first != ownNode)
+                order.push_back(kv.first);
+        std::sort(order.begin(), order.end(),
+                  [this](uint32_t a, uint32_t b) { return nodes[a].lastHeard > nodes[b].lastHeard; });
     }
+    if (order.size() > (size_t)MAX_NODE_ROWS)
+        order.resize(MAX_NODE_ROWS);
+    rowOrder = order;
 
-    if (sorted.empty()) {
-        lv_obj_t *e = makeLabel(nodeList, F12, col::muted(), "Nessun nodo ancora ricevuto.\nResta in ascolto qualche minuto.");
-        lv_obj_set_style_pad_top(e, 30, 0);
-        lv_obj_set_width(e, IN_W);
-        lv_obj_set_style_text_align(e, LV_TEXT_ALIGN_CENTER, 0);
+    const size_t visibleBefore = visibleRows;
+    while (nodeRows.size() < order.size())
+        makeNodeRow();
+    for (size_t i = 0; i < nodeRows.size(); i++) {
+        const bool used = i < order.size();
+        if (used)
+            fillNodeRow(nodeRows[i], nodes[order[i]]);
+        if (lv_obj_is_hidden(nodeRows[i].row) == used)
+            lv_obj_set_hidden(nodeRows[i].row, !used);
     }
+    visibleRows = order.size();
 
-    lv_obj_update_layout(nodeList);
-    lv_obj_scroll_to_y(nodeList, scrollY, LV_ANIM_OFF);
-    if (current == TabNodes) {
+    if (!nodeEmpty) {
+        nodeEmpty = makeLabel(nodeList, F12, col::muted(), "Nessun nodo ancora ricevuto.\nResta in ascolto qualche minuto.");
+        lv_obj_set_style_pad_top(nodeEmpty, 30, 0);
+        lv_obj_set_width(nodeEmpty, IN_W);
+        lv_obj_set_style_text_align(nodeEmpty, LV_TEXT_ALIGN_CENTER, 0);
+    }
+    if (lv_obj_is_hidden(nodeEmpty) != !order.empty())
+        lv_obj_set_hidden(nodeEmpty, !order.empty());
+
+    // the input group only needs rebuilding when rows appear or disappear
+    if (current == TabNodes && visibleRows != visibleBefore) {
+        lv_obj_t *keep = browsing ? f : nullptr;
         rebuildGroup();
-        if (refocus)
-            lv_group_focus_obj(refocus);
+        if (keep && !lv_obj_is_hidden(keep))
+            lv_group_focus_obj(keep);
     }
 }
 
@@ -1429,8 +1502,7 @@ void MtDarkUI::buildScan(lv_obj_t *p)
 
     // dB grid labels (drawn over the canvas)
     for (int db = -60; db >= -100; db -= 20) {
-        lv_obj_t *l = makeLabel(p, F10, col::muted(), std::to_string(db).c_str());
-        lv_obj_set_style_text_opa(l, LV_OPA_70, 0);
+        lv_obj_t *l = makeLabel(p, F10, lv_color_hex(0x4B5563), std::to_string(db).c_str());
         gridLabels.push_back(l);
     }
 
@@ -1876,15 +1948,16 @@ void MtDarkUI::refreshSetupCards()
     lv_label_set_text(lblAudio, alertsOn ? "ATTIVI" : "DISATTIVI");
     lv_obj_set_style_text_color(lblAudio, alertsOn ? col::text() : col::muted(), 0);
 
+    // dimmed via colours, not lv_obj_set_style_opa: opacity < 100% forces an extra render layer
     const bool pending = pendRole || pendPreset || pendPower;
-    if (pending) {
+    if (pending)
         lv_obj_remove_state(btnSave, LV_STATE_DISABLED);
-        lv_obj_set_style_opa(btnSave, LV_OPA_COVER, 0);
-    } else {
+    else
         lv_obj_add_state(btnSave, LV_STATE_DISABLED);
-        lv_obj_set_style_opa(btnSave, LV_OPA_40, 0);
-    }
-    lv_obj_set_style_opa(btnCancel, pending ? LV_OPA_COVER : LV_OPA_40, 0);
+    lv_obj_set_style_border_color(btnSave, pending ? col::emerald() : col::border(), 0);
+    lv_obj_set_style_bg_color(btnSave, pending ? col::emeraldDim() : col::card(), 0);
+    setTextColor(lv_obj_get_child(btnSave, 0), pending ? col::emerald() : col::muted());
+    setTextColor(lv_obj_get_child(btnCancel, 0), pending ? col::text() : col::border());
 }
 
 // ============================================================================ tick
@@ -1914,9 +1987,9 @@ void MtDarkUI::tick(uint32_t nowMs, uint32_t epochNow)
         lastMeta = now;
         char ago[12];
         fmtAgo(ago, sizeof(ago), epoch, lastMsgEpoch);
-        lv_label_set_text_fmt(lblLastMeta, "%s fa", ago);
-        if (!strcmp(ago, "ora"))
-            lv_label_set_text(lblLastMeta, "adesso");
+        char meta[20];
+        snprintf(meta, sizeof(meta), "%s fa", ago);
+        setText(lblLastMeta, !strcmp(ago, "ora") ? "adesso" : meta);
     }
 }
 
