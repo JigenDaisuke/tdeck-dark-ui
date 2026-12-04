@@ -1,0 +1,3048 @@
+From 7067ab6604ec2b425275da6057966b51797e3d5b Mon Sep 17 00:00:00 2001
+From: IU8UUT <iu8uut@localhost>
+Date: Fri, 4 Dec 2026 12:00:29 +0100
+Subject: [PATCH] TDeck Dark UI: new 320x240 view for T-Deck (MTDARK_VIEW)
+
+Dark theme, 6 tabs (Home, Chat, Nodi, Radar, Scan, Setup), full
+keyboard/trackball navigation and an 868 MHz RSSI spectrum + waterfall.
+Radio work is delegated to the firmware through mtdark::Bridge.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_012BVFGHThybTJMx6QhCUUmD
+---
+ include/graphics/view/TFT/TFTView_MTDark.h  |   74 +
+ include/graphics/view/TFT/mtdark/MtDarkUI.h |  239 +++
+ include/util/MtDarkBridge.h                 |  118 ++
+ source/graphics/TFT/TFTView_MTDark.cpp      |  601 ++++++
+ source/graphics/TFT/mtdark/MtDarkUI.cpp     | 1923 +++++++++++++++++++
+ source/graphics/common/ViewFactory.cpp      |   10 +-
+ 6 files changed, 2964 insertions(+), 1 deletion(-)
+ create mode 100644 include/graphics/view/TFT/TFTView_MTDark.h
+ create mode 100644 include/graphics/view/TFT/mtdark/MtDarkUI.h
+ create mode 100644 include/util/MtDarkBridge.h
+ create mode 100644 source/graphics/TFT/TFTView_MTDark.cpp
+ create mode 100644 source/graphics/TFT/mtdark/MtDarkUI.cpp
+
+diff --git a/include/graphics/view/TFT/TFTView_MTDark.h b/include/graphics/view/TFT/TFTView_MTDark.h
+new file mode 100644
+index 0000000..75161a4
+--- /dev/null
++++ b/include/graphics/view/TFT/TFTView_MTDark.h
+@@ -0,0 +1,74 @@
++#pragma once
++
++#include "graphics/common/MeshtasticView.h"
++#include <set>
++
++/**
++ * @brief TDeck Dark UI view (320x240) for T-Deck / T-Deck Plus.
++ *
++ * Adapter between the Meshtastic view callbacks (MeshtasticView / ViewController) and the
++ * pure-LVGL MtDarkUI. Selected at build time with -D MTDARK_VIEW (on top of VIEW_320x240,
++ * which still provides the generated fonts and boot assets).
++ *
++ * Radio-level features (spectrum sweep, "send my position") are requested through
++ * mtdark::Bridge and executed by the firmware's MtDarkBridgeThread, never from this task.
++ */
++class TFTView_MTDark : public MeshtasticView
++{
++  public:
++    void init(IClientBase *client) override;
++    void task_handler(void) override;
++
++    bool setupUIConfig(const meshtastic_DeviceUIConfig &uiconfig) override;
++    void setMyInfo(uint32_t nodeNum, meshtastic_MyNodeInfo_device_id_t device_id) override;
++
++    void addOrUpdateNode(uint32_t nodeNum, uint8_t channel, uint32_t lastHeard, eRole role, bool hasKey, bool viaMqtt) override;
++    void addOrUpdateNode(uint32_t nodeNum, uint8_t channel, uint32_t lastHeard, const meshtastic_User &cfg) override;
++    void addNode(uint32_t nodeNum, uint8_t channel, const char *userShort, const char *userLong, uint32_t lastHeard, eRole role,
++                 bool hasKey, bool viaMqtt) override;
++    void updateNode(uint32_t nodeNum, uint8_t channel, const meshtastic_User &cfg) override;
++    void updatePosition(uint32_t nodeNum, int32_t lat, int32_t lon, int32_t alt, uint32_t sats, uint32_t precision) override;
++    void updateMetrics(uint32_t nodeNum, const meshtastic_DeviceMetrics &metrics) override;
++    void updateSignalStrength(uint32_t nodeNum, int32_t rssi, float snr) override;
++    void updateHopsAway(uint32_t nodeNum, uint8_t hopsAway) override;
++    void updateLastHeard(uint32_t nodeNum) override;
++    void removeNode(uint32_t nodeNum) override;
++    bool hasKnownNodeForPacket(uint32_t nodeNum) const override;
++
++    void updateChannelConfig(const meshtastic_Channel &ch) override;
++    void updateDeviceConfig(const meshtastic_Config_DeviceConfig &cfg) override;
++    void updateLoRaConfig(const meshtastic_Config_LoRaConfig &cfg) override;
++
++    void packetReceived(const meshtastic_MeshPacket &p) override;
++    void newMessage(uint32_t from, uint32_t to, uint8_t ch, const char *msg, uint32_t &msgtime, bool restore = false) override;
++    void restoreMessage(const LogMessage &msg) override;
++    void textMessageStatus(uint32_t requestId, LogMessage::MsgStatus status) override;
++    void notifyMessagesRestored(void) override;
++    void updateTime(uint32_t time) override;
++
++  private:
++    friend class ViewFactory;
++    static TFTView_MTDark *instance(void);
++    static TFTView_MTDark *instance(const DisplayDriverConfig &cfg);
++    TFTView_MTDark(const DisplayDriverConfig *cfg, DisplayDriver *driver);
++
++    void createUI(void);
++    void pushNode(uint32_t nodeNum);
++    void refreshRadioLabels(void);
++    void sendText(uint32_t conversation, const char *text);
++    void saveRadioSetup(int roleIdx, int presetIdx, int powerDbm);
++    const char *nodeName(uint32_t nodeNum);
++
++    static TFTView_MTDark *gui;
++
++    std::set<uint32_t> known;
++    bool uiCreated = false;
++    meshtastic_DeviceUIConfig uiConfig{};
++    meshtastic_Config_DeviceConfig deviceCfg{};
++    meshtastic_Config_LoRaConfig loraCfg{};
++    bool haveDeviceCfg = false, haveLoraCfg = false;
++    char primaryChannelName[16] = {};
++    uint32_t uiConfigDirtyAt = 0;
++    uint32_t spectrumSeq = 0;
++    uint32_t spectrumOpenedAt = 0;
++};
+diff --git a/include/graphics/view/TFT/mtdark/MtDarkUI.h b/include/graphics/view/TFT/mtdark/MtDarkUI.h
+new file mode 100644
+index 0000000..0d4ef32
+--- /dev/null
++++ b/include/graphics/view/TFT/mtdark/MtDarkUI.h
+@@ -0,0 +1,239 @@
++#pragma once
++
++/**
++ * TDeck Dark UI for Meshtastic (LVGL 9.x) - 320x240 landscape, T-Deck / T-Deck Plus.
++ *
++ * Pure LVGL: no protobuf, no radio, no mesh access. The Meshtastic adapter
++ * (TFTView_MTDark) pushes data in through the setters and receives user actions
++ * through the Callbacks. This keeps the UI testable on a desktop and safe to run
++ * in the device-ui task.
++ *
++ * Navigation without touch (T-Deck keyboard + trackball):
++ *   trackball up/down     move focus      trackball press   OK / edit
++ *   trackball left/right  on the bottom bar: previous / next tab
++ *   keys h c n r s i      Home Chat Nodi Radar Scan Impostazioni (also 1..6)
++ *   Esc (or trackball left while typing an empty message) back to the bottom bar
++ */
++
++#include "lvgl.h"
++#include <cmath>
++#include <cstdint>
++#include <deque>
++#include <functional>
++#include <map>
++#include <string>
++#include <vector>
++
++namespace mtdark
++{
++
++struct NodeView {
++    uint32_t num = 0;
++    std::string shortName;
++    std::string longName;
++    std::string role; // "CLIENT", "ROUTER", ...
++    uint8_t hops = 0xFF;   // 0xFF = unknown
++    float snr = NAN;       // NAN = unknown
++    int battery = -1;      // -1 unknown, 101 = powered
++    uint32_t lastHeard = 0; // epoch seconds
++    bool hasPos = false;
++    double lat = 0, lon = 0;
++};
++
++enum class RadioState : uint8_t { Idle, Rx, Tx, Scan };
++
++class MtDarkUI
++{
++  public:
++    enum Tab : uint8_t { TabHome = 0, TabChat, TabNodes, TabRadar, TabScan, TabSetup, TabCount };
++
++    struct Callbacks {
++        std::function<void(uint32_t conversation, const char *text)> sendText; // conversation: channel 0..7 or node number (DM)
++        std::function<void()> sendPosition;
++        std::function<void(bool active)> spectrumActive;
++        std::function<void(uint8_t percent)> brightness;
++        std::function<void(bool enabled)> alerts;
++        std::function<void(int roleIdx, int presetIdx, int powerDbm)> saveRadioSetup;
++        std::function<void(Tab tab)> tabChanged;
++    };
++
++    static MtDarkUI &instance();
++
++    /** Build every screen on `screen` (nullptr = active screen). Call once, after LVGL and input drivers are up. */
++    void create(lv_obj_t *screen, const Callbacks &cb);
++    /** Call from the UI task (every loop). Handles timeouts, throttled list refreshes. */
++    void tick(uint32_t nowMs, uint32_t epochNow);
++
++    void switchTab(Tab tab);
++    Tab currentTab() const { return current; }
++
++    // ---- status bar
++    void setOwner(const char *name);
++    void setRegion(const char *regionAndPreset);
++    void setBattery(int percent, bool powered);
++    void setGps(int sats, bool fix);
++    void flashRadio(RadioState state); // RX/TX shown for ~1.5 s
++
++    // ---- home
++    void setChannelUtil(float percent);
++    void setLastSnr(float snr);
++
++    // ---- nodes / radar
++    void setOwnNode(uint32_t num);
++    void upsertNode(const NodeView &n);
++    void removeNode(uint32_t num);
++    void setOwnPosition(double lat, double lon, bool valid);
++
++    // ---- chat
++    void setChannel(uint8_t idx, const char *name, const char *crypto);
++    /** name shown on the chip of a direct-message conversation (conversation = node number) */
++    void setDirectName(uint32_t node, const char *shortName);
++    /** returns an id usable with setMessageStatus for own messages */
++    uint32_t addMessage(uint32_t conversation, const char *from, const char *text, uint32_t epoch, bool mine,
++                        bool restoring = false);
++    void setMessageStatus(uint32_t uiMsgId, int status); // 0 pending, 1 delivered, 2 failed
++
++    // ---- setup
++    void setSetupOptions(const std::vector<std::string> &roles, const std::vector<std::string> &presets,
++                         const std::vector<int> &powersDbm);
++    void setSetupCurrent(int roleIdx, int presetIdx, int powerDbm, const char *presetDetail);
++    void setBrightness(uint8_t percent);
++    void setAlerts(bool enabled);
++
++    // ---- spectrum
++    void setSpectrumBand(float startMHz, float endMHz, float activeMHz, const char *presetShort, float meshStartMHz,
++                         float meshEndMHz);
++    void pushSpectrum(const int16_t *dbm, uint16_t n, float startMHz, float stepMHz);
++    void setSpectrumWaiting(const char *msg); // nullptr hides the hint
++
++  private:
++    MtDarkUI() = default;
++
++    // building blocks
++    void initStyles();
++    lv_obj_t *makeCard(lv_obj_t *parent, int32_t w, int32_t h);
++    lv_obj_t *makeLabel(lv_obj_t *parent, const lv_font_t *font, lv_color_t color, const char *txt);
++    lv_obj_t *makeButton(lv_obj_t *parent, int32_t w, int32_t h, const char *txt, lv_color_t fg, lv_color_t bg,
++                         lv_color_t border);
++    void focusable(lv_obj_t *obj, Tab tab);
++
++    void buildStatusBar(lv_obj_t *parent);
++    void buildDock(lv_obj_t *parent);
++    void buildHome(lv_obj_t *p);
++    void buildChat(lv_obj_t *p);
++    void buildNodes(lv_obj_t *p);
++    void buildRadar(lv_obj_t *p);
++    void buildScan(lv_obj_t *p);
++    void buildSetup(lv_obj_t *p);
++
++    void rebuildGroup();
++    void focusDock();
++    void setPill(const char *txt, lv_color_t fg, lv_color_t bg);
++    void refreshPill();
++
++    // chat helpers
++    void selectConversation(uint32_t conv);
++    void ensureChip(uint32_t conv);
++    lv_obj_t *conversationList(uint32_t conv);
++    void sendFromInput();
++
++    // nodes / radar helpers
++    void refreshNodesList();
++    void refreshRadar();
++    void selectRadarNode(int step);
++    const NodeView *radarTarget() const;
++    void updateHomeNodes();
++
++    // spectrum helpers
++    void renderSpectrum();
++    void resetPeak();
++
++    // setup helpers
++    void refreshSetupCards();
++
++    // static event trampolines
++    static void onKey(lv_event_t *e);
++    static void onDockClicked(lv_event_t *e);
++
++    // ------------------------------------------------------------ state
++    Callbacks cb;
++    Tab current = TabHome;
++    lv_group_t *group = nullptr;
++    lv_obj_t *root = nullptr;
++    lv_obj_t *views[TabCount] = {};
++    lv_obj_t *dockBtn[TabCount] = {};
++    lv_obj_t *dockIcon[TabCount] = {};
++    lv_obj_t *dockText[TabCount] = {};
++    std::vector<lv_obj_t *> tabFocus[TabCount];
++    uint32_t now = 0, epoch = 0;
++
++    // status bar
++    lv_obj_t *lblOwner = nullptr, *lblRegion = nullptr, *lblGps = nullptr, *pill = nullptr, *lblPill = nullptr,
++             *lblBatt = nullptr, *battIcon = nullptr;
++    RadioState flashState = RadioState::Idle;
++    uint32_t flashUntil = 0;
++
++    // home
++    lv_obj_t *lblNodes = nullptr, *lblNodesSub = nullptr, *lblSnr = nullptr, *lblChUtil = nullptr;
++    lv_obj_t *lblLastCh = nullptr, *lblLastFrom = nullptr, *lblLastMeta = nullptr, *lblLastText = nullptr;
++    uint32_t lastMsgEpoch = 0;
++
++    // chat
++    struct Conversation {
++        lv_obj_t *list = nullptr;
++        lv_obj_t *chip = nullptr;
++        std::string name;
++        std::string crypto;
++        uint16_t count = 0;
++    };
++    std::map<uint32_t, Conversation> convs;
++    uint32_t activeConv = 0;
++    lv_obj_t *chipRow = nullptr, *lblCrypto = nullptr, *chatArea = nullptr, *chatInput = nullptr, *btnTx = nullptr;
++    std::map<uint32_t, lv_obj_t *> msgStatus;
++    uint32_t nextMsgId = 1;
++
++    // nodes
++    uint32_t ownNode = 0;
++    std::map<uint32_t, NodeView> nodes;
++    bool nodesDirty = true;
++    uint32_t nodesRefreshedAt = 0;
++    lv_obj_t *nodeList = nullptr;
++    double ownLat = 0, ownLon = 0;
++    bool ownPosValid = false;
++
++    // radar
++    lv_obj_t *radar = nullptr, *radarRange = nullptr;
++    std::vector<lv_obj_t *> radarDots;
++    lv_obj_t *lblTgtName = nullptr, *lblTgtRole = nullptr, *lblTgtDist = nullptr, *lblTgtAz = nullptr, *lblTgtSnr = nullptr;
++    uint32_t radarSel = 0;
++
++    // spectrum
++    lv_obj_t *canvas = nullptr, *lblNf = nullptr, *banner = nullptr, *btnWf = nullptr, *lblWf = nullptr,
++             *lblWait = nullptr, *lblFStart = nullptr, *lblFMid = nullptr, *lblFEnd = nullptr;
++    lv_draw_buf_t *canvasBuf = nullptr;
++    std::vector<lv_obj_t *> gridLabels;
++    int32_t canvasW = 0, canvasH = 0;
++    bool waterfall = true;
++    std::vector<int16_t> live, peak;
++    std::deque<std::vector<int8_t>> wf;
++    float specStart = 863.0f, specStep = 0.1f, bandStart = 863.0f, bandEnd = 870.0f, activeMHz = 869.525f,
++          meshStart = 869.4f, meshEnd = 869.65f;
++    std::string presetShort = "LF";
++
++    // setup
++    std::vector<std::string> roleOpts, presetOpts;
++    std::vector<int> powerOpts;
++    int roleCur = 0, presetCur = 0, powerCur = 0;   // confirmed
++    int rolePend = 0, presetPend = 0, powerPend = 0; // edited
++    std::string presetDetail;
++    lv_obj_t *lblRole = nullptr, *lblRoleSub = nullptr, *lblPreset = nullptr, *lblPresetSub = nullptr,
++             *lblPower = nullptr, *lblPowerSub = nullptr, *lblAudio = nullptr, *slider = nullptr, *lblBright = nullptr,
++             *btnSave = nullptr, *btnCancel = nullptr;
++    bool alertsOn = true;
++
++    // styles
++    lv_style_t stCard, stBar, stFocus;
++    bool stylesReady = false;
++};
++
++} // namespace mtdark
+diff --git a/include/util/MtDarkBridge.h b/include/util/MtDarkBridge.h
+new file mode 100644
+index 0000000..50f2893
+--- /dev/null
++++ b/include/util/MtDarkBridge.h
+@@ -0,0 +1,118 @@
++#pragma once
++
++/**
++ * MtDarkBridge - thread-safe mailbox between the TDeck Dark UI view (device-ui task)
++ * and the firmware side (radio / mesh service context).
++ *
++ * The view never touches the radio or the mesh service directly: it only posts requests
++ * here. A firmware OSThread (MtDarkBridgeThread) services them in the correct context,
++ * where RadioLibInterface's locking rules are respected.
++ *
++ * Header-only on purpose: both device-ui and the firmware include it, and on standalone
++ * devices (T-Deck) they live in the same binary.
++ */
++
++#include <atomic>
++#include <cstdint>
++#include <cstring>
++#include <mutex>
++
++namespace mtdark
++{
++
++constexpr uint16_t kMaxSpectrumPoints = 160;
++
++struct SpectrumParams {
++    float startMHz = 863.0f;  // first sample
++    float stepMHz = 0.1f;     // spacing between samples
++    uint16_t points = 71;     // 863.0 .. 870.0 MHz
++    uint16_t dwellUs = 600;   // RX settle time per step before reading RSSI
++    uint16_t periodMs = 450;  // pause between sweeps (radio is back on the mesh meanwhile)
++};
++
++class Bridge
++{
++  public:
++    static Bridge &instance()
++    {
++        static Bridge bridge;
++        return bridge;
++    }
++
++    // ---------------------------------------------------------------- UI side
++    void requestSpectrum(bool active, const SpectrumParams &params)
++    {
++        std::lock_guard<std::mutex> lock(mtx);
++        req = params;
++        if (req.points > kMaxSpectrumPoints)
++            req.points = kMaxSpectrumPoints;
++        spectrumOn = active;
++    }
++
++    void stopSpectrum()
++    {
++        std::lock_guard<std::mutex> lock(mtx);
++        spectrumOn = false;
++    }
++
++    /** Copy the latest sweep if it is newer than lastSeq. Returns true when out/n were filled. */
++    bool readSpectrum(uint32_t &lastSeq, int16_t *out, uint16_t &n, SpectrumParams &params)
++    {
++        std::lock_guard<std::mutex> lock(mtx);
++        if (seq == lastSeq || dataPoints == 0)
++            return false;
++        memcpy(out, data, dataPoints * sizeof(int16_t));
++        n = dataPoints;
++        params = dataParams;
++        lastSeq = seq;
++        return true;
++    }
++
++    void requestSendPosition() { positionRequested.store(true); }
++
++    /** True once the firmware thread has run at least once (lets the UI show a hint otherwise). */
++    bool firmwareAttached() const { return attached.load(); }
++    uint32_t skippedSweeps() const { return skipped.load(); }
++
++    // ---------------------------------------------------------- firmware side
++    void markAttached() { attached.store(true); }
++
++    bool spectrumWanted(SpectrumParams &params)
++    {
++        std::lock_guard<std::mutex> lock(mtx);
++        params = req;
++        return spectrumOn;
++    }
++
++    void publishSpectrum(const int16_t *samples, uint16_t n, const SpectrumParams &params)
++    {
++        std::lock_guard<std::mutex> lock(mtx);
++        if (n > kMaxSpectrumPoints)
++            n = kMaxSpectrumPoints;
++        memcpy(data, samples, n * sizeof(int16_t));
++        dataPoints = n;
++        dataParams = params;
++        seq++;
++    }
++
++    void noteSkippedSweep() { skipped.fetch_add(1); }
++
++    bool takePositionRequest() { return positionRequested.exchange(false); }
++
++  private:
++    Bridge() = default;
++
++    std::mutex mtx;
++    SpectrumParams req{};
++    SpectrumParams dataParams{};
++    bool spectrumOn = false;
++    int16_t data[kMaxSpectrumPoints] = {};
++    uint16_t dataPoints = 0;
++    uint32_t seq = 0;
++
++    std::atomic<bool> positionRequested{false};
++    std::atomic<bool> attached{false};
++    std::atomic<uint32_t> skipped{0};
++};
++
++} // namespace mtdark
+diff --git a/source/graphics/TFT/TFTView_MTDark.cpp b/source/graphics/TFT/TFTView_MTDark.cpp
+new file mode 100644
+index 0000000..a02745c
+--- /dev/null
++++ b/source/graphics/TFT/TFTView_MTDark.cpp
+@@ -0,0 +1,601 @@
++#if HAS_TFT && defined(MTDARK_VIEW)
++
++#include "graphics/view/TFT/TFTView_MTDark.h"
++#include "graphics/common/LoRaPresets.h"
++#include "graphics/common/ViewController.h"
++#include "graphics/driver/DisplayDriver.h"
++#include "graphics/driver/DisplayDriverFactory.h"
++#include "graphics/view/TFT/mtdark/MtDarkUI.h"
++#include "util/ILog.h"
++#include "util/MtDarkBridge.h"
++
++#include <Arduino.h>
++#include <cstdio>
++#include <cstring>
++#include <ctime>
++#include <iterator>
++#include <map>
++
++using mtdark::MtDarkUI;
++using mtdark::NodeView;
++
++TFTView_MTDark *TFTView_MTDark::gui = nullptr;
++
++namespace
++{
++std::map<uint32_t, NodeView> nodeViews; // what the UI shows, keyed by node number
++
++// options offered on the SETUP tab (index -> protobuf enum)
++const meshtastic_Config_DeviceConfig_Role kRoles[] = {
++    meshtastic_Config_DeviceConfig_Role_CLIENT, meshtastic_Config_DeviceConfig_Role_CLIENT_MUTE,
++    meshtastic_Config_DeviceConfig_Role_CLIENT_HIDDEN, meshtastic_Config_DeviceConfig_Role_TRACKER};
++const char *kRoleNames[] = {"CLIENT", "CLIENT_MUTE", "CLIENT_HIDDEN", "TRACKER"};
++
++const meshtastic_Config_LoRaConfig_ModemPreset kPresets[] = {
++    meshtastic_Config_LoRaConfig_ModemPreset_LONG_FAST,   meshtastic_Config_LoRaConfig_ModemPreset_LONG_MODERATE,
++    meshtastic_Config_LoRaConfig_ModemPreset_LONG_SLOW,   meshtastic_Config_LoRaConfig_ModemPreset_MEDIUM_FAST,
++    meshtastic_Config_LoRaConfig_ModemPreset_MEDIUM_SLOW, meshtastic_Config_LoRaConfig_ModemPreset_SHORT_FAST,
++    meshtastic_Config_LoRaConfig_ModemPreset_SHORT_SLOW,  meshtastic_Config_LoRaConfig_ModemPreset_SHORT_TURBO};
++const char *kPresetNames[] = {"LONG_FAST",   "LONG_MODERATE", "LONG_SLOW",  "MEDIUM_FAST",
++                              "MEDIUM_SLOW", "SHORT_FAST",    "SHORT_SLOW", "SHORT_TURBO"};
++const int kPowers[] = {10, 14, 17, 20, 22}; // SX1262 on T-Deck: 22 dBm max
++constexpr int kMaxPower = 22;
++
++const char *roleName(int role)
++{
++    switch (role) {
++    case meshtastic_Config_DeviceConfig_Role_CLIENT: return "CLIENT";
++    case meshtastic_Config_DeviceConfig_Role_CLIENT_MUTE: return "CLIENT_MUTE";
++    case meshtastic_Config_DeviceConfig_Role_ROUTER: return "ROUTER";
++    case meshtastic_Config_DeviceConfig_Role_ROUTER_CLIENT: return "ROUTER_CLIENT";
++    case meshtastic_Config_DeviceConfig_Role_REPEATER: return "REPEATER";
++    case meshtastic_Config_DeviceConfig_Role_TRACKER: return "TRACKER";
++    case meshtastic_Config_DeviceConfig_Role_SENSOR: return "SENSOR";
++    case meshtastic_Config_DeviceConfig_Role_TAK: return "TAK";
++    case meshtastic_Config_DeviceConfig_Role_CLIENT_HIDDEN: return "HIDDEN";
++    case meshtastic_Config_DeviceConfig_Role_LOST_AND_FOUND: return "L&F";
++    case meshtastic_Config_DeviceConfig_Role_TAK_TRACKER: return "TAK_TRK";
++    case meshtastic_Config_DeviceConfig_Role_ROUTER_LATE: return "ROUTER_LATE";
++    case meshtastic_Config_DeviceConfig_Role_CLIENT_BASE: return "CLIENT_BASE";
++    default: return "";
++    }
++}
++
++const char *presetShort(meshtastic_Config_LoRaConfig_ModemPreset p)
++{
++    switch (p) {
++    case meshtastic_Config_LoRaConfig_ModemPreset_LONG_FAST: return "LF";
++    case meshtastic_Config_LoRaConfig_ModemPreset_LONG_SLOW: return "LS";
++    case meshtastic_Config_LoRaConfig_ModemPreset_LONG_MODERATE: return "LM";
++    case meshtastic_Config_LoRaConfig_ModemPreset_LONG_TURBO: return "LT";
++    case meshtastic_Config_LoRaConfig_ModemPreset_MEDIUM_FAST: return "MF";
++    case meshtastic_Config_LoRaConfig_ModemPreset_MEDIUM_SLOW: return "MS";
++    case meshtastic_Config_LoRaConfig_ModemPreset_SHORT_FAST: return "SF";
++    case meshtastic_Config_LoRaConfig_ModemPreset_SHORT_SLOW: return "SS";
++    case meshtastic_Config_LoRaConfig_ModemPreset_SHORT_TURBO: return "ST";
++    default: return "CUST";
++    }
++}
++
++int presetSf(meshtastic_Config_LoRaConfig_ModemPreset p)
++{
++    switch (p) {
++    case meshtastic_Config_LoRaConfig_ModemPreset_SHORT_TURBO:
++    case meshtastic_Config_LoRaConfig_ModemPreset_SHORT_FAST: return 7;
++    case meshtastic_Config_LoRaConfig_ModemPreset_SHORT_SLOW: return 8;
++    case meshtastic_Config_LoRaConfig_ModemPreset_MEDIUM_FAST: return 9;
++    case meshtastic_Config_LoRaConfig_ModemPreset_MEDIUM_SLOW: return 10;
++    case meshtastic_Config_LoRaConfig_ModemPreset_LONG_TURBO:
++    case meshtastic_Config_LoRaConfig_ModemPreset_LONG_FAST:
++    case meshtastic_Config_LoRaConfig_ModemPreset_LONG_MODERATE: return 11;
++    case meshtastic_Config_LoRaConfig_ModemPreset_LONG_SLOW: return 12;
++    default: return 0;
++    }
++}
++
++const char *cryptoName(const meshtastic_Channel &ch)
++{
++    if (!ch.has_settings)
++        return "";
++    switch (ch.settings.psk.size) {
++    case 0: return "IN CHIARO";
++    case 1: return "PSK DEFAULT";
++    case 16: return "AES-128";
++    case 32: return "AES-256";
++    default: return "PSK";
++    }
++}
++
++uint32_t epochNow()
++{
++    time_t t;
++    time(&t);
++    return (uint32_t)t;
++}
++} // namespace
++
++// ============================================================================ construction
++TFTView_MTDark *TFTView_MTDark::instance(void)
++{
++    if (!gui)
++        gui = new TFTView_MTDark(nullptr, DisplayDriverFactory::create(320, 240));
++    return gui;
++}
++
++TFTView_MTDark *TFTView_MTDark::instance(const DisplayDriverConfig &cfg)
++{
++    if (!gui)
++        gui = new TFTView_MTDark(&cfg, DisplayDriverFactory::create(cfg));
++    return gui;
++}
++
++TFTView_MTDark::TFTView_MTDark(const DisplayDriverConfig *cfg, DisplayDriver *driver)
++    : MeshtasticView(cfg, driver, new ViewController)
++{
++}
++
++void TFTView_MTDark::init(IClientBase *client)
++{
++    ILOG_INFO("TFTView_MTDark init (TDeck Dark UI)");
++    MeshtasticView::init(client); // display + input drivers, controller
++    createUI();                   // draw immediately: the user sees the UI while the node config streams in
++    // no boot logo in this view: tell the controller it may request the node config now
++    // (ViewController::runOnce only does so from eBootScreenDone on)
++    state = MeshtasticView::eBootScreenDone;
++}
++
++void TFTView_MTDark::createUI(void)
++{
++    if (uiCreated)
++        return;
++    MtDarkUI::Callbacks cb;
++    cb.sendText = [this](uint32_t conv, const char *text) { sendText(conv, text); };
++    cb.sendPosition = []() { mtdark::Bridge::instance().requestSendPosition(); };
++    cb.spectrumActive = [this](bool on) {
++        if (!on) {
++            mtdark::Bridge::instance().stopSpectrum();
++            return;
++        }
++        mtdark::SpectrumParams p;
++        const auto region = haveLoraCfg ? loraCfg.region : meshtastic_Config_LoRaConfig_RegionCode_EU_868;
++        if (region == meshtastic_Config_LoRaConfig_RegionCode_EU_868 || region == meshtastic_Config_LoRaConfig_RegionCode_UNSET) {
++            p.startMHz = 863.0f; // whole EU SRD 863-870 band
++            p.stepMHz = 0.1f;
++            p.points = 71;
++        } else {
++            float fs = LoRaPresets::getFrequencyStart(region), fe = LoRaPresets::getFrequencyEnd(region);
++            float step = (fe - fs) / 100.0f;
++            if (step < 0.025f)
++                step = 0.025f;
++            p.startMHz = fs;
++            p.stepMHz = step;
++            p.points = (uint16_t)((fe - fs) / step) + 1;
++            if (p.points > mtdark::kMaxSpectrumPoints)
++                p.points = mtdark::kMaxSpectrumPoints;
++        }
++        refreshRadioLabels(); // band, mesh sub-band and active channel marker
++        mtdark::Bridge::instance().requestSpectrum(true, p);
++        spectrumOpenedAt = millis();
++        MtDarkUI::instance().setSpectrumWaiting("In attesa dello sweep...");
++    };
++    cb.brightness = [this](uint8_t pct) {
++        uint8_t v = (uint8_t)((uint32_t)pct * 255 / 100);
++        if (displaydriver->hasLight())
++            displaydriver->setBrightness(v);
++        uiConfig.screen_brightness = v;
++        uiConfigDirtyAt = millis() | 1;
++    };
++    cb.alerts = [this](bool on) {
++        uiConfig.alert_enabled = on;
++        uiConfigDirtyAt = millis() | 1;
++    };
++    cb.saveRadioSetup = [this](int r, int p, int pw) { saveRadioSetup(r, p, pw); };
++
++    MtDarkUI &ui = MtDarkUI::instance();
++    ui.create(nullptr, cb);
++
++    std::vector<std::string> roles(std::begin(kRoleNames), std::end(kRoleNames));
++    std::vector<std::string> presets(std::begin(kPresetNames), std::end(kPresetNames));
++    std::vector<int> powers(std::begin(kPowers), std::end(kPowers));
++    ui.setSetupOptions(roles, presets, powers);
++    ui.setSpectrumWaiting("In attesa dello sweep...");
++    uiCreated = true;
++}
++
++// ============================================================================ main loop
++void TFTView_MTDark::task_handler(void)
++{
++    MeshtasticView::task_handler(); // controller + LVGL timers
++
++    if (!uiCreated)
++        return;
++    const uint32_t ms = millis();
++    MtDarkUI &ui = MtDarkUI::instance();
++    ui.tick(ms, epochNow());
++
++    if (ui.currentTab() == MtDarkUI::TabScan) {
++        static int16_t buf[mtdark::kMaxSpectrumPoints];
++        uint16_t n = 0;
++        mtdark::SpectrumParams p;
++        if (mtdark::Bridge::instance().readSpectrum(spectrumSeq, buf, n, p)) {
++            ui.pushSpectrum(buf, n, p.startMHz, p.stepMHz);
++        } else if (!mtdark::Bridge::instance().firmwareAttached() && ms - spectrumOpenedAt > 3000) {
++            ui.setSpectrumWaiting("Bridge firmware non attivo (vedi LEGGIMI)");
++        }
++    }
++
++    // persist UI settings a few seconds after the last change (avoid flash wear while sliding)
++    if (uiConfigDirtyAt && ms - uiConfigDirtyAt > 3000) {
++        uiConfigDirtyAt = 0;
++        controller->storeUIConfig(uiConfig);
++    }
++}
++
++// ============================================================================ config
++bool TFTView_MTDark::setupUIConfig(const meshtastic_DeviceUIConfig &cfg)
++{
++    if (cfg.version == 1) {
++        uiConfig = cfg;
++    } else {
++        ILOG_WARN("invalid uiconfig version %d, using defaults", cfg.version);
++        uiConfig = meshtastic_DeviceUIConfig{};
++        uiConfig.version = 1;
++        uiConfig.screen_brightness = 153;
++        uiConfig.screen_timeout = 30;
++        uiConfig.alert_enabled = true;
++        uiConfig.banner_enabled = true;
++        controller->storeUIConfig(uiConfig);
++    }
++    state = MeshtasticView::eSetupUIConfig;
++    createUI();
++
++    if (displaydriver->hasLight())
++        displaydriver->setBrightness(uiConfig.screen_brightness);
++    displaydriver->setScreenTimeout(uiConfig.screen_timeout);
++    MtDarkUI::instance().setBrightness((uint8_t)((uint32_t)uiConfig.screen_brightness * 100 / 255));
++    MtDarkUI::instance().setAlerts(uiConfig.alert_enabled);
++    return true; // tells the controller the view is ready for node data
++}
++
++void TFTView_MTDark::setMyInfo(uint32_t nodeNum, meshtastic_MyNodeInfo_device_id_t device_id)
++{
++    ownNode = nodeNum;
++    MtDarkUI::instance().setOwnNode(nodeNum);
++}
++
++void TFTView_MTDark::updateDeviceConfig(const meshtastic_Config_DeviceConfig &cfg)
++{
++    deviceCfg = cfg;
++    haveDeviceCfg = true;
++    refreshRadioLabels();
++}
++
++void TFTView_MTDark::updateLoRaConfig(const meshtastic_Config_LoRaConfig &cfg)
++{
++    loraCfg = cfg;
++    haveLoraCfg = true;
++    refreshRadioLabels();
++}
++
++void TFTView_MTDark::updateChannelConfig(const meshtastic_Channel &ch)
++{
++    if (ch.index < 0 || ch.index >= c_max_channels)
++        return;
++    if (ch.role == meshtastic_Channel_Role_DISABLED)
++        return;
++    const char *name = ch.has_settings ? ch.settings.name : "";
++    if (ch.role == meshtastic_Channel_Role_PRIMARY) {
++        strncpy(primaryChannelName, name, sizeof(primaryChannelName) - 1);
++        if (!name[0] && haveLoraCfg && loraCfg.use_preset)
++            name = LoRaPresets::modemPresetToString(loraCfg.modem_preset);
++        refreshRadioLabels();
++    }
++    MtDarkUI::instance().setChannel((uint8_t)ch.index, name[0] ? name : "Primario", cryptoName(ch));
++}
++
++void TFTView_MTDark::refreshRadioLabels(void)
++{
++    if (!uiCreated || !haveLoraCfg)
++        return;
++    MtDarkUI &ui = MtDarkUI::instance();
++    const char *ps = loraCfg.use_preset ? presetShort(loraCfg.modem_preset) : "CUST";
++    char b[48];
++    snprintf(b, sizeof(b), "%s %s", LoRaPresets::loRaRegionToString(loraCfg.region), ps);
++    ui.setRegion(b);
++
++    // active frequency, same rules as the firmware: override, else channel slot (0 = hashed default)
++    float freq = 0;
++    if (loraCfg.override_frequency > 0) {
++        freq = loraCfg.override_frequency + loraCfg.frequency_offset;
++    } else if (loraCfg.region != meshtastic_Config_LoRaConfig_RegionCode_UNSET) {
++        uint32_t slot = loraCfg.channel_num ? loraCfg.channel_num
++                                            : LoRaPresets::getDefaultSlot(loraCfg.region, loraCfg.modem_preset,
++                                                                          primaryChannelName);
++        freq = LoRaPresets::getRadioFreq(loraCfg.region, loraCfg.modem_preset, slot) + loraCfg.frequency_offset;
++    }
++    const auto region = loraCfg.region;
++    float meshStart = LoRaPresets::getFrequencyStart(region), meshEnd = LoRaPresets::getFrequencyEnd(region);
++    float bandStart = meshStart, bandEnd = meshEnd;
++    if (region == meshtastic_Config_LoRaConfig_RegionCode_EU_868) {
++        bandStart = 863.0f;
++        bandEnd = 870.0f;
++    }
++    ui.setSpectrumBand(bandStart, bandEnd, freq, ps, meshStart, meshEnd);
++
++    // setup tab
++    int roleIdx = 0, presetIdx = 0;
++    for (size_t i = 0; i < std::size(kRoles); i++)
++        if (haveDeviceCfg && kRoles[i] == deviceCfg.role)
++            roleIdx = (int)i;
++    for (size_t i = 0; i < std::size(kPresets); i++)
++        if (kPresets[i] == loraCfg.modem_preset)
++            presetIdx = (int)i;
++    int power = loraCfg.tx_power <= 0 || loraCfg.tx_power > kMaxPower ? kMaxPower : loraCfg.tx_power;
++    char detail[40];
++    snprintf(detail, sizeof(detail), "SF%d • BW%s", presetSf(loraCfg.modem_preset),
++             LoRaPresets::getBandwidthString(loraCfg.modem_preset));
++    ui.setSetupCurrent(roleIdx, presetIdx, power, loraCfg.use_preset ? detail : "parametri custom");
++}
++
++void TFTView_MTDark::saveRadioSetup(int roleIdx, int presetIdx, int powerDbm)
++{
++    if (haveDeviceCfg && roleIdx >= 0 && roleIdx < (int)std::size(kRoles) && deviceCfg.role != kRoles[roleIdx]) {
++        meshtastic_Config_DeviceConfig dev = deviceCfg;
++        dev.role = kRoles[roleIdx];
++        deviceCfg = dev;
++        controller->sendConfig(std::move(dev));
++        ILOG_INFO("MTDark: role -> %s", kRoleNames[roleIdx]);
++    }
++    if (haveLoraCfg && presetIdx >= 0 && presetIdx < (int)std::size(kPresets)) {
++        bool changed = (loraCfg.modem_preset != kPresets[presetIdx]) || !loraCfg.use_preset ||
++                       (powerDbm != (loraCfg.tx_power <= 0 ? kMaxPower : loraCfg.tx_power));
++        if (changed) {
++            meshtastic_Config_LoRaConfig lora = loraCfg;
++            lora.use_preset = true;
++            lora.modem_preset = kPresets[presetIdx];
++            lora.tx_power = (int8_t)powerDbm;
++            loraCfg = lora;
++            controller->sendConfig(std::move(lora));
++            ILOG_INFO("MTDark: preset -> %s, power %d dBm", kPresetNames[presetIdx], powerDbm);
++        }
++    }
++    refreshRadioLabels();
++}
++
++// ============================================================================ nodes
++const char *TFTView_MTDark::nodeName(uint32_t nodeNum)
++{
++    auto it = nodeViews.find(nodeNum);
++    if (it != nodeViews.end()) {
++        if (!it->second.longName.empty())
++            return it->second.longName.c_str();
++        if (!it->second.shortName.empty())
++            return it->second.shortName.c_str();
++    }
++    static char buf[12];
++    snprintf(buf, sizeof(buf), "!%08x", (unsigned)nodeNum);
++    return buf;
++}
++
++void TFTView_MTDark::pushNode(uint32_t nodeNum)
++{
++    auto it = nodeViews.find(nodeNum);
++    if (it == nodeViews.end())
++        return;
++    MtDarkUI &ui = MtDarkUI::instance();
++    ui.upsertNode(it->second);
++    if (nodeNum == ownNode) {
++        // the status bar shows our own long name (callsign) - truncated to fit
++        char own[14];
++        const std::string &nm = it->second.longName.empty() ? it->second.shortName : it->second.longName;
++        snprintf(own, sizeof(own), "%s", nm.c_str());
++        ui.setOwner(own);
++    }
++}
++
++void TFTView_MTDark::addOrUpdateNode(uint32_t nodeNum, uint8_t channel, uint32_t lastHeard, eRole role, bool hasKey,
++                                     bool viaMqtt)
++{
++    MeshtasticView::addOrUpdateNode(nodeNum, channel, lastHeard, role, hasKey, viaMqtt); // builds a placeholder user
++}
++
++void TFTView_MTDark::addOrUpdateNode(uint32_t nodeNum, uint8_t channel, uint32_t lastHeard, const meshtastic_User &cfg)
++{
++    known.insert(nodeNum);
++    NodeView &n = nodeViews[nodeNum];
++    n.num = nodeNum;
++    n.shortName = cfg.short_name;
++    n.longName = cfg.long_name;
++    n.role = roleName(cfg.role);
++    if (lastHeard)
++        n.lastHeard = lastHeard;
++    nodeCount = (uint32_t)nodeViews.size();
++    pushNode(nodeNum);
++}
++
++void TFTView_MTDark::addNode(uint32_t nodeNum, uint8_t channel, const char *userShort, const char *userLong, uint32_t lastHeard,
++                             eRole role, bool hasKey, bool viaMqtt)
++{
++    known.insert(nodeNum);
++    NodeView &n = nodeViews[nodeNum];
++    n.num = nodeNum;
++    n.shortName = userShort ? userShort : "";
++    n.longName = userLong ? userLong : "";
++    n.role = roleName((int)role);
++    if (lastHeard)
++        n.lastHeard = lastHeard;
++    pushNode(nodeNum);
++}
++
++void TFTView_MTDark::updateNode(uint32_t nodeNum, uint8_t channel, const meshtastic_User &cfg)
++{
++    addOrUpdateNode(nodeNum, channel, 0, cfg);
++}
++
++void TFTView_MTDark::updatePosition(uint32_t nodeNum, int32_t lat, int32_t lon, int32_t alt, uint32_t sats, uint32_t precision)
++{
++    NodeView &n = nodeViews[nodeNum];
++    n.num = nodeNum;
++    n.hasPos = (lat != 0 || lon != 0);
++    n.lat = lat * 1e-7;
++    n.lon = lon * 1e-7;
++    if (nodeNum == ownNode) {
++        MtDarkUI::instance().setOwnPosition(n.lat, n.lon, n.hasPos);
++        MtDarkUI::instance().setGps(sats ? (int)sats : -1, n.hasPos);
++    }
++    if (known.count(nodeNum))
++        pushNode(nodeNum);
++}
++
++void TFTView_MTDark::updateMetrics(uint32_t nodeNum, const meshtastic_DeviceMetrics &metrics)
++{
++    NodeView &n = nodeViews[nodeNum];
++    n.num = nodeNum;
++    if (metrics.has_battery_level)
++        n.battery = (int)metrics.battery_level;
++    if (nodeNum == ownNode) {
++        MtDarkUI &ui = MtDarkUI::instance();
++        if (metrics.has_battery_level)
++            ui.setBattery((int)metrics.battery_level, metrics.battery_level > 100);
++        if (metrics.has_channel_utilization)
++            ui.setChannelUtil(metrics.channel_utilization);
++    }
++    if (known.count(nodeNum))
++        pushNode(nodeNum);
++}
++
++void TFTView_MTDark::updateSignalStrength(uint32_t nodeNum, int32_t rssi, float snr)
++{
++    if (nodeNum == ownNode || snr == 0.0f)
++        return; // locally generated packets carry no SNR
++    NodeView &n = nodeViews[nodeNum];
++    n.num = nodeNum;
++    n.snr = snr;
++    MtDarkUI::instance().setLastSnr(snr);
++    if (known.count(nodeNum))
++        pushNode(nodeNum);
++}
++
++void TFTView_MTDark::updateHopsAway(uint32_t nodeNum, uint8_t hopsAway)
++{
++    NodeView &n = nodeViews[nodeNum];
++    n.num = nodeNum;
++    n.hops = hopsAway;
++    if (known.count(nodeNum))
++        pushNode(nodeNum);
++}
++
++void TFTView_MTDark::updateLastHeard(uint32_t nodeNum)
++{
++    NodeView &n = nodeViews[nodeNum];
++    n.num = nodeNum;
++    n.lastHeard = epochNow();
++    if (known.count(nodeNum))
++        pushNode(nodeNum);
++}
++
++void TFTView_MTDark::removeNode(uint32_t nodeNum)
++{
++    known.erase(nodeNum);
++    nodeViews.erase(nodeNum);
++    MtDarkUI::instance().removeNode(nodeNum);
++}
++
++bool TFTView_MTDark::hasKnownNodeForPacket(uint32_t nodeNum) const { return known.count(nodeNum) != 0; }
++
++void TFTView_MTDark::packetReceived(const meshtastic_MeshPacket &p)
++{
++    MeshtasticView::packetReceived(p); // registers unknown senders
++    if (p.from != ownNode) {
++        updateLastHeard(p.from);
++        if (p.hop_start >= p.hop_limit && p.hop_start > 0)
++            updateHopsAway(p.from, (uint8_t)(p.hop_start - p.hop_limit));
++        MtDarkUI::instance().flashRadio(mtdark::RadioState::Rx);
++    }
++}
++
++void TFTView_MTDark::updateTime(uint32_t time) {}
++
++// ============================================================================ messages
++void TFTView_MTDark::sendText(uint32_t conv, const char *text)
++{
++    uint32_t to = UINT32_MAX;
++    uint8_t ch = 0;
++    bool usePkc = false;
++    if (conv < c_max_channels) {
++        ch = (uint8_t)conv;
++    } else {
++        to = conv;
++        usePkc = true; // firmware falls back to channel crypto if it has no key for the node
++    }
++    const uint8_t hopLimit = haveLoraCfg && loraCfg.hop_limit ? (uint8_t)loraCfg.hop_limit : 3;
++
++    MtDarkUI &ui = MtDarkUI::instance();
++    const uint32_t uiId = ui.addMessage(conv, nodeName(ownNode), text, epochNow(), true);
++    const uint32_t requestId = requests.addRequest(conv, ResponseHandler::TextMessageRequest, (void *)(uintptr_t)uiId);
++    controller->sendTextMessage(to, ch, hopLimit, epochNow(), requestId, usePkc, text);
++}
++
++void TFTView_MTDark::textMessageStatus(uint32_t requestId, LogMessage::MsgStatus status)
++{
++    const auto req = requests.findRequest(requestId, ResponseHandler::TextMessageRequest);
++    if (req.type != ResponseHandler::TextMessageRequest)
++        return;
++    const uint32_t uiId = (uint32_t)(uintptr_t)req.cookie;
++    if (status == LogMessage::eAcked || status == LogMessage::eHeard)
++        MtDarkUI::instance().setMessageStatus(uiId, 1);
++    else if (status == LogMessage::eFailed || status == LogMessage::eNoResponse)
++        MtDarkUI::instance().setMessageStatus(uiId, 2);
++    if (status == LogMessage::eAcked || status == LogMessage::eFailed || status == LogMessage::eNoResponse)
++        requests.removeRequest(requestId);
++}
++
++void TFTView_MTDark::newMessage(uint32_t from, uint32_t to, uint8_t ch, const char *msg, uint32_t &msgtime, bool restore)
++{
++    const uint32_t when = msgtime ? msgtime : epochNow();
++    if (!msgtime)
++        msgtime = when;
++    const uint32_t conv = (to == UINT32_MAX) ? ch : from;
++    MtDarkUI &ui = MtDarkUI::instance();
++    if (conv >= c_max_channels) {
++        // direct message: the chip shows the sender's short name
++        auto it = nodeViews.find(from);
++        ui.setDirectName(conv, it != nodeViews.end() && !it->second.shortName.empty() ? it->second.shortName.c_str() : nullptr);
++    }
++    ui.addMessage(conv, nodeName(from), msg, when, from == ownNode, restore);
++    if (!restore)
++        unreadMessages++;
++}
++
++void TFTView_MTDark::restoreMessage(const LogMessage &msg)
++{
++    if (msg.trashFlag)
++        return;
++    char text[messagePayloadSize + 1];
++    size_t len = msg._size < messagePayloadSize ? msg._size : messagePayloadSize;
++    memcpy(text, msg.bytes, len);
++    text[len] = '\0';
++
++    uint32_t conv;
++    bool mine = msg.from == ownNode;
++    if (msg.to == UINT32_MAX) {
++        conv = msg.ch;
++    } else {
++        conv = mine ? msg.to : msg.from;
++        auto it = nodeViews.find(conv);
++        MtDarkUI::instance().setDirectName(
++            conv, it != nodeViews.end() && !it->second.shortName.empty() ? it->second.shortName.c_str() : nullptr);
++    }
++    uint32_t id = MtDarkUI::instance().addMessage(conv, nodeName(msg.from), text, (uint32_t)msg.time, mine, true);
++    if (mine)
++        MtDarkUI::instance().setMessageStatus(id, msg.status == LogMessage::eFailed || msg.status == LogMessage::eNoResponse
++                                                      ? 2
++                                                      : 1);
++}
++
++void TFTView_MTDark::notifyMessagesRestored(void)
++{
++    MeshtasticView::notifyMessagesRestored(); // state = eRunning
++}
++
++#endif
+diff --git a/source/graphics/TFT/mtdark/MtDarkUI.cpp b/source/graphics/TFT/mtdark/MtDarkUI.cpp
+new file mode 100644
+index 0000000..95aa53b
+--- /dev/null
++++ b/source/graphics/TFT/mtdark/MtDarkUI.cpp
+@@ -0,0 +1,1923 @@
++#include "graphics/view/TFT/mtdark/MtDarkUI.h"
++
++#include <algorithm>
++#include <cstdio>
++#include <cstring>
++#include <ctime>
++
++// Fonts: built-in LVGL Montserrat 10/16 carry the LV_SYMBOL_* icons,
++// device-ui's generated Montserrat 12/14/20 carry Latin-1/extended (accents, bullet, degree).
++LV_FONT_DECLARE(ui_font_montserrat_12)
++LV_FONT_DECLARE(ui_font_montserrat_14)
++LV_FONT_DECLARE(ui_font_montserrat_20)
++
++namespace mtdark
++{
++
++// ============================================================================ palette
++namespace col
++{
++static inline lv_color_t bg() { return lv_color_hex(0x0A0C10); }
++static inline lv_color_t bar() { return lv_color_hex(0x0E121B); }
++static inline lv_color_t card() { return lv_color_hex(0x131720); }
++static inline lv_color_t cardActive() { return lv_color_hex(0x1A2130); }
++static inline lv_color_t border() { return lv_color_hex(0x1E2433); }
++static inline lv_color_t emerald() { return lv_color_hex(0x00E599); }
++static inline lv_color_t emeraldDim() { return lv_color_hex(0x063B2B); }
++static inline lv_color_t cyan() { return lv_color_hex(0x38BDF8); }
++static inline lv_color_t cyanDim() { return lv_color_hex(0x0B2A3D); }
++static inline lv_color_t amber() { return lv_color_hex(0xF59E0B); }
++static inline lv_color_t amberDim() { return lv_color_hex(0x332200); }
++static inline lv_color_t red() { return lv_color_hex(0xEF4444); }
++static inline lv_color_t redDim() { return lv_color_hex(0x3B0A0A); }
++static inline lv_color_t text() { return lv_color_hex(0xF1F5F9); }
++static inline lv_color_t muted() { return lv_color_hex(0x64748B); }
++static inline lv_color_t slate() { return lv_color_hex(0x1E293B); }
++static inline lv_color_t plot() { return lv_color_hex(0x07090D); }
++} // namespace col
++
++// ============================================================================ geometry
++static constexpr int32_t W = 320;
++static constexpr int32_t H = 240;
++static constexpr int32_t TOP_H = 26;
++static constexpr int32_t DOCK_H = 34;
++static constexpr int32_t VIEW_H = H - TOP_H - DOCK_H; // 180
++static constexpr int32_t PAD = 5;
++static constexpr int32_t IN_W = W - 2 * PAD; // 310
++
++static constexpr int SPEC_DB_MIN = -125;
++static constexpr int SPEC_DB_MAX = -45;
++static constexpr int SPEC_ALERT_DB = -95; // noise floor above this = saturation warning
++static constexpr int WF_H = 36;
++static constexpr uint16_t MAX_MSGS_PER_CONV = 40;
++static constexpr int MAX_RADAR_DOTS = 24;
++static constexpr int MAX_NODE_ROWS = 40;
++
++static const lv_font_t *F10 = &lv_font_montserrat_10; // small + symbols
++static const lv_font_t *F16 = &lv_font_montserrat_16; // icons
++static const lv_font_t *F12 = &ui_font_montserrat_12;
++static const lv_font_t *F14 = &ui_font_montserrat_14;
++static const lv_font_t *F20 = &ui_font_montserrat_20;
++
++// ============================================================================ helpers
++static double haversineKm(double lat1, double lon1, double lat2, double lon2)
++{
++    const double R = 6371.0, d2r = M_PI / 180.0;
++    double dLat = (lat2 - lat1) * d2r, dLon = (lon2 - lon1) * d2r;
++    double a = sin(dLat / 2) * sin(dLat / 2) + cos(lat1 * d2r) * cos(lat2 * d2r) * sin(dLon / 2) * sin(dLon / 2);
++    return 2 * R * atan2(sqrt(a), sqrt(1 - a));
++}
++
++static double bearingDeg(double lat1, double lon1, double lat2, double lon2)
++{
++    const double d2r = M_PI / 180.0;
++    double y = sin((lon2 - lon1) * d2r) * cos(lat2 * d2r);
++    double x = cos(lat1 * d2r) * sin(lat2 * d2r) - sin(lat1 * d2r) * cos(lat2 * d2r) * cos((lon2 - lon1) * d2r);
++    double b = atan2(y, x) / d2r;
++    return fmod(b + 360.0, 360.0);
++}
++
++static const char *compass8(double deg)
++{
++    static const char *names[] = {"N", "NE", "E", "SE", "S", "SO", "O", "NO"};
++    return names[(int)((deg + 22.5) / 45.0) % 8];
++}
++
++static void fmtAgo(char *buf, size_t len, uint32_t epochNow, uint32_t when)
++{
++    if (!when || !epochNow || when > epochNow + 60) {
++        snprintf(buf, len, "--");
++        return;
++    }
++    uint32_t d = epochNow - when;
++    if (d < 120)
++        snprintf(buf, len, "ora");
++    else if (d < 3600)
++        snprintf(buf, len, "%um", (unsigned)(d / 60));
++    else if (d < 86400)
++        snprintf(buf, len, "%uh", (unsigned)(d / 3600));
++    else
++        snprintf(buf, len, "%ug", (unsigned)(d / 86400));
++}
++
++static void fmtClock(char *buf, size_t len, uint32_t epochTime)
++{
++    if (epochTime < 1600000000u) {
++        snprintf(buf, len, "--:--");
++        return;
++    }
++    time_t t = epochTime;
++    struct tm tmv;
++    localtime_r(&t, &tmv);
++    snprintf(buf, len, "%02d:%02d", tmv.tm_hour, tmv.tm_min);
++}
++
++static void fmtSnr(char *buf, size_t len, float snr, bool withUnit)
++{
++    if (std::isnan(snr))
++        snprintf(buf, len, "--");
++    else
++        snprintf(buf, len, withUnit ? "%+.1f dB" : "%+.1f", (double)snr);
++}
++
++static lv_color_t snrColor(float snr)
++{
++    if (std::isnan(snr))
++        return col::muted();
++    if (snr >= 0)
++        return col::emerald();
++    if (snr >= -7)
++        return col::amber();
++    return col::red();
++}
++
++static void noPad(lv_obj_t *o)
++{
++    lv_obj_set_style_pad_all(o, 0, 0);
++    lv_obj_set_style_border_width(o, 0, 0);
++    lv_obj_set_style_bg_opa(o, LV_OPA_TRANSP, 0);
++    lv_obj_set_style_radius(o, 0, 0);
++    lv_obj_set_scrollable(o, false);
++}
++
++// ============================================================================ singleton
++MtDarkUI &MtDarkUI::instance()
++{
++    static MtDarkUI ui;
++    return ui;
++}
++
++void MtDarkUI::initStyles()
++{
++    if (stylesReady)
++        return;
++    lv_style_init(&stCard);
++    lv_style_set_bg_color(&stCard, col::card());
++    lv_style_set_bg_opa(&stCard, LV_OPA_COVER);
++    lv_style_set_border_color(&stCard, col::border());
++    lv_style_set_border_width(&stCard, 1);
++    lv_style_set_radius(&stCard, 7);
++    lv_style_set_pad_all(&stCard, 6);
++    lv_style_set_shadow_width(&stCard, 0);
++
++    lv_style_init(&stBar);
++    lv_style_set_bg_color(&stBar, col::bar());
++    lv_style_set_bg_opa(&stBar, LV_OPA_COVER);
++    lv_style_set_border_color(&stBar, col::border());
++    lv_style_set_border_width(&stBar, 1);
++    lv_style_set_radius(&stBar, 0);
++    lv_style_set_pad_all(&stBar, 0);
++
++    // visible focus ring for keyboard / trackball navigation
++    lv_style_init(&stFocus);
++    lv_style_set_outline_color(&stFocus, col::emerald());
++    lv_style_set_outline_width(&stFocus, 1);
++    lv_style_set_outline_pad(&stFocus, 1);
++    lv_style_set_outline_opa(&stFocus, LV_OPA_COVER);
++    stylesReady = true;
++}
++
++lv_obj_t *MtDarkUI::makeCard(lv_obj_t *parent, int32_t w, int32_t h)
++{
++    lv_obj_t *c = lv_obj_create(parent);
++    lv_obj_remove_style_all(c);
++    lv_obj_add_style(c, &stCard, 0);
++    lv_obj_set_size(c, w, h);
++    lv_obj_set_scrollable(c, false);
++    return c;
++}
++
++lv_obj_t *MtDarkUI::makeLabel(lv_obj_t *parent, const lv_font_t *font, lv_color_t color, const char *txt)
++{
++    lv_obj_t *l = lv_label_create(parent);
++    lv_obj_set_style_text_font(l, font, 0);
++    lv_obj_set_style_text_color(l, color, 0);
++    lv_label_set_text(l, txt);
++    return l;
++}
++
++lv_obj_t *MtDarkUI::makeButton(lv_obj_t *parent, int32_t w, int32_t h, const char *txt, lv_color_t fg, lv_color_t bg,
++                               lv_color_t border)
++{
++    lv_obj_t *b = lv_button_create(parent);
++    lv_obj_remove_style_all(b);
++    lv_obj_set_size(b, w, h);
++    lv_obj_set_style_bg_color(b, bg, 0);
++    lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
++    lv_obj_set_style_border_color(b, border, 0);
++    lv_obj_set_style_border_width(b, 1, 0);
++    lv_obj_set_style_radius(b, 7, 0);
++    lv_obj_set_style_bg_color(b, col::cardActive(), LV_STATE_PRESSED);
++    lv_obj_add_style(b, &stFocus, LV_STATE_FOCUS_KEY);
++    lv_obj_t *l = makeLabel(b, F12, fg, txt);
++    lv_obj_center(l);
++    return b;
++}
++
++void MtDarkUI::focusable(lv_obj_t *obj, Tab tab)
++{
++    lv_obj_add_style(obj, &stFocus, LV_STATE_FOCUS_KEY);
++    lv_obj_add_event_cb(obj, onKey, LV_EVENT_KEY, this);
++    tabFocus[tab].push_back(obj);
++}
++
++// ============================================================================ create
++void MtDarkUI::create(lv_obj_t *screen, const Callbacks &callbacks)
++{
++    cb = callbacks;
++    initStyles();
++
++    group = lv_group_get_default();
++    if (!group) {
++        group = lv_group_create();
++        lv_group_set_default(group);
++    }
++    // the input group must not swallow focus on the widgets we create below
++    lv_group_remove_all_objs(group);
++
++    root = screen ? screen : lv_screen_active();
++    lv_obj_clean(root);
++    lv_obj_set_style_bg_color(root, col::bg(), 0);
++    lv_obj_set_style_bg_opa(root, LV_OPA_COVER, 0);
++    lv_obj_set_style_pad_all(root, 0, 0);
++    lv_obj_set_scrollable(root, false);
++
++    buildStatusBar(root);
++
++    lv_obj_t *viewport = lv_obj_create(root);
++    noPad(viewport);
++    lv_obj_set_size(viewport, W, VIEW_H);
++    lv_obj_set_pos(viewport, 0, TOP_H);
++    for (int i = 0; i < TabCount; i++) {
++        views[i] = lv_obj_create(viewport);
++        noPad(views[i]);
++        lv_obj_set_size(views[i], W, VIEW_H);
++        lv_obj_set_style_pad_all(views[i], PAD, 0);
++        lv_obj_set_hidden(views[i], true);
++    }
++
++    buildDock(root);
++    buildHome(views[TabHome]);
++    buildChat(views[TabChat]);
++    buildNodes(views[TabNodes]);
++    buildRadar(views[TabRadar]);
++    buildScan(views[TabScan]);
++    buildSetup(views[TabSetup]);
++
++    // objects created above were auto-added to the default group: start clean
++    lv_group_remove_all_objs(group);
++    current = TabCount; // force switch
++    switchTab(TabHome);
++}
++
++// ============================================================================ status bar
++void MtDarkUI::buildStatusBar(lv_obj_t *parent)
++{
++    lv_obj_t *bar = lv_obj_create(parent);
++    lv_obj_remove_style_all(bar);
++    lv_obj_add_style(bar, &stBar, 0);
++    lv_obj_set_style_border_side(bar, LV_BORDER_SIDE_BOTTOM, 0);
++    lv_obj_set_size(bar, W, TOP_H);
++    lv_obj_set_pos(bar, 0, 0);
++    lv_obj_set_scrollable(bar, false);
++
++    lblOwner = makeLabel(bar, F14, col::emerald(), "----");
++    lv_obj_align(lblOwner, LV_ALIGN_LEFT_MID, 7, 0);
++
++    lv_obj_t *sep = makeLabel(bar, F14, col::border(), "|");
++    lv_obj_align_to(sep, lblOwner, LV_ALIGN_OUT_RIGHT_MID, 5, 0);
++    lv_obj_set_user_data(bar, sep);
++
++    lblRegion = makeLabel(bar, F14, col::cyan(), "--");
++    lv_obj_align_to(lblRegion, sep, LV_ALIGN_OUT_RIGHT_MID, 5, 0);
++
++    // right side, laid out right-to-left
++    battIcon = makeLabel(bar, F16, col::emerald(), LV_SYMBOL_BATTERY_FULL);
++    lv_obj_align(battIcon, LV_ALIGN_RIGHT_MID, -6, 0);
++    lblBatt = makeLabel(bar, F12, col::text(), "--%");
++    lv_obj_align_to(lblBatt, battIcon, LV_ALIGN_OUT_LEFT_MID, -4, 0);
++
++    pill = lv_obj_create(bar);
++    lv_obj_remove_style_all(pill);
++    lv_obj_set_size(pill, LV_SIZE_CONTENT, 17);
++    lv_obj_set_style_pad_hor(pill, 6, 0);
++    lv_obj_set_style_radius(pill, 4, 0);
++    lv_obj_set_style_bg_opa(pill, LV_OPA_COVER, 0);
++    lv_obj_set_style_bg_color(pill, col::slate(), 0);
++    lv_obj_set_scrollable(pill, false);
++    lblPill = makeLabel(pill, F12, col::text(), "IDLE");
++    lv_obj_center(lblPill);
++    lv_obj_align_to(pill, lblBatt, LV_ALIGN_OUT_LEFT_MID, -7, 0);
++
++    lblGps = makeLabel(bar, F12, col::muted(), LV_SYMBOL_GPS " -");
++    lv_obj_set_style_text_font(lblGps, F10, 0);
++    lv_obj_align_to(lblGps, pill, LV_ALIGN_OUT_LEFT_MID, -7, 0);
++}
++
++static void relayoutStatusRight(lv_obj_t *battIcon, lv_obj_t *lblBatt, lv_obj_t *pill, lv_obj_t *lblGps)
++{
++    lv_obj_update_layout(lblBatt);
++    lv_obj_align_to(lblBatt, battIcon, LV_ALIGN_OUT_LEFT_MID, -4, 0);
++    lv_obj_update_layout(pill);
++    lv_obj_align_to(pill, lblBatt, LV_ALIGN_OUT_LEFT_MID, -7, 0);
++    lv_obj_align_to(lblGps, pill, LV_ALIGN_OUT_LEFT_MID, -7, 0);
++}
++
++void MtDarkUI::setOwner(const char *name)
++{
++    if (!lblOwner)
++        return;
++    lv_label_set_text(lblOwner, (name && *name) ? name : "----");
++    lv_obj_t *bar = lv_obj_get_parent(lblOwner);
++    lv_obj_t *sep = (lv_obj_t *)lv_obj_get_user_data(bar);
++    lv_obj_update_layout(lblOwner);
++    lv_obj_align_to(sep, lblOwner, LV_ALIGN_OUT_RIGHT_MID, 5, 0);
++    lv_obj_align_to(lblRegion, sep, LV_ALIGN_OUT_RIGHT_MID, 5, 0);
++}
++
++void MtDarkUI::setRegion(const char *s)
++{
++    if (lblRegion)
++        lv_label_set_text(lblRegion, s ? s : "--");
++}
++
++void MtDarkUI::setBattery(int percent, bool powered)
++{
++    if (!lblBatt)
++        return;
++    const char *icon = LV_SYMBOL_BATTERY_EMPTY;
++    lv_color_t c = col::red();
++    if (powered && percent > 100) {
++        icon = LV_SYMBOL_CHARGE;
++        c = col::emerald();
++        lv_label_set_text(lblBatt, "USB");
++    } else {
++        percent = std::clamp(percent, 0, 100);
++        if (percent >= 80)
++            icon = LV_SYMBOL_BATTERY_FULL;
++        else if (percent >= 55)
++            icon = LV_SYMBOL_BATTERY_3;
++        else if (percent >= 30)
++            icon = LV_SYMBOL_BATTERY_2;
++        else if (percent >= 10)
++            icon = LV_SYMBOL_BATTERY_1;
++        c = percent >= 30 ? col::emerald() : (percent >= 10 ? col::amber() : col::red());
++        lv_label_set_text_fmt(lblBatt, "%d%%", percent);
++    }
++    lv_label_set_text(battIcon, icon);
++    lv_obj_set_style_text_color(battIcon, c, 0);
++    relayoutStatusRight(battIcon, lblBatt, pill, lblGps);
++}
++
++void MtDarkUI::setGps(int sats, bool fix)
++{
++    if (!lblGps)
++        return;
++    if (sats < 0)
++        lv_label_set_text(lblGps, LV_SYMBOL_GPS " -");
++    else
++        lv_label_set_text_fmt(lblGps, LV_SYMBOL_GPS " %d", sats);
++    lv_obj_set_style_text_color(lblGps, fix ? col::emerald() : col::muted(), 0);
++    relayoutStatusRight(battIcon, lblBatt, pill, lblGps);
++}
++
++void MtDarkUI::setPill(const char *txt, lv_color_t fg, lv_color_t bg)
++{
++    if (!lblPill)
++        return;
++    if (strcmp(lv_label_get_text(lblPill), txt) != 0) {
++        lv_label_set_text(lblPill, txt);
++        relayoutStatusRight(battIcon, lblBatt, pill, lblGps);
++    }
++    lv_obj_set_style_text_color(lblPill, fg, 0);
++    lv_obj_set_style_bg_color(pill, bg, 0);
++}
++
++void MtDarkUI::flashRadio(RadioState state)
++{
++    flashState = state;
++    flashUntil = now + 1500;
++    refreshPill();
++}
++
++void MtDarkUI::refreshPill()
++{
++    bool flashing = flashState != RadioState::Idle && (int32_t)(flashUntil - now) > 0;
++    if (flashing && flashState == RadioState::Tx)
++        setPill("TX", col::amber(), col::amberDim());
++    else if (flashing && flashState == RadioState::Rx)
++        setPill("RX", col::cyan(), col::cyanDim());
++    else if (current == TabScan)
++        setPill("SCAN", col::emerald(), col::emeraldDim());
++    else
++        setPill("IDLE", col::text(), col::slate());
++}
++
++// ============================================================================ dock
++void MtDarkUI::buildDock(lv_obj_t *parent)
++{
++    lv_obj_t *dock = lv_obj_create(parent);
++    lv_obj_remove_style_all(dock);
++    lv_obj_add_style(dock, &stBar, 0);
++    lv_obj_set_style_border_side(dock, LV_BORDER_SIDE_TOP, 0);
++    lv_obj_set_size(dock, W, DOCK_H);
++    lv_obj_set_pos(dock, 0, H - DOCK_H);
++    lv_obj_set_scrollable(dock, false);
++
++    static const char *icons[TabCount] = {LV_SYMBOL_HOME, LV_SYMBOL_ENVELOPE, LV_SYMBOL_LIST,
++                                          LV_SYMBOL_GPS,  LV_SYMBOL_WIFI,     LV_SYMBOL_SETTINGS};
++    static const char *names[TabCount] = {"HOME", "CHAT", "NODI", "RADAR", "SCAN", "SETUP"};
++    const int32_t bw = W / TabCount; // 53
++    for (int i = 0; i < TabCount; i++) {
++        lv_obj_t *b = lv_button_create(dock);
++        lv_obj_remove_style_all(b);
++        lv_obj_set_size(b, (i == TabCount - 1) ? W - bw * (TabCount - 1) : bw, DOCK_H);
++        lv_obj_set_pos(b, i * bw, 0);
++        lv_obj_set_style_bg_opa(b, LV_OPA_TRANSP, 0);
++        lv_obj_set_style_bg_color(b, col::emeraldDim(), 0);
++        lv_obj_set_style_border_color(b, col::emerald(), 0);
++        lv_obj_set_style_border_side(b, LV_BORDER_SIDE_TOP, 0);
++        lv_obj_set_style_border_width(b, 0, 0);
++        lv_obj_add_style(b, &stFocus, LV_STATE_FOCUS_KEY);
++        lv_obj_set_style_outline_pad(b, -2, LV_STATE_FOCUS_KEY);
++
++        dockIcon[i] = makeLabel(b, F16, col::muted(), icons[i]);
++        lv_obj_align(dockIcon[i], LV_ALIGN_TOP_MID, 0, 3);
++        dockText[i] = makeLabel(b, F10, col::muted(), names[i]);
++        lv_obj_align(dockText[i], LV_ALIGN_BOTTOM_MID, 0, -2);
++
++        lv_obj_add_event_cb(b, onDockClicked, LV_EVENT_CLICKED, (void *)(uintptr_t)i);
++        lv_obj_add_event_cb(b, onKey, LV_EVENT_KEY, this);
++        dockBtn[i] = b;
++    }
++}
++
++void MtDarkUI::onDockClicked(lv_event_t *e)
++{
++    auto idx = (uint8_t)(uintptr_t)lv_event_get_user_data(e);
++    MtDarkUI::instance().switchTab((Tab)idx);
++}
++
++void MtDarkUI::switchTab(Tab tab)
++{
++    if (tab >= TabCount || tab == current)
++        return;
++    Tab prev = current;
++    current = tab;
++
++    if (prev == TabScan && cb.spectrumActive)
++        cb.spectrumActive(false);
++    if (tab == TabScan && cb.spectrumActive)
++        cb.spectrumActive(true);
++
++    for (int i = 0; i < TabCount; i++) {
++        bool on = (i == tab);
++        if (on)
++            lv_obj_set_hidden(views[i], false);
++        else
++            lv_obj_set_hidden(views[i], true);
++        lv_obj_set_style_bg_opa(dockBtn[i], on ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
++        lv_obj_set_style_border_width(dockBtn[i], on ? 2 : 0, 0);
++        lv_obj_set_style_text_color(dockIcon[i], on ? col::emerald() : col::muted(), 0);
++        lv_obj_set_style_text_color(dockText[i], on ? col::emerald() : col::muted(), 0);
++    }
++
++    if (tab == TabNodes)
++        refreshNodesList();
++    if (tab == TabRadar)
++        refreshRadar();
++    if (tab == TabScan)
++        renderSpectrum();
++    refreshPill();
++    rebuildGroup();
++    if (cb.tabChanged)
++        cb.tabChanged(tab);
++}
++
++void MtDarkUI::rebuildGroup()
++{
++    if (!group)
++        return;
++    lv_group_remove_all_objs(group);
++    for (int i = 0; i < TabCount; i++)
++        lv_group_add_obj(group, dockBtn[i]);
++    for (lv_obj_t *o : tabFocus[current])
++        if (!lv_obj_is_hidden(o))
++            lv_group_add_obj(group, o);
++    if (current == TabNodes && nodeList) {
++        uint32_t cnt = lv_obj_get_child_count(nodeList);
++        for (uint32_t i = 0; i < cnt; i++)
++            lv_group_add_obj(group, lv_obj_get_child(nodeList, i));
++    }
++
++    if (current == TabChat && chatInput) {
++        lv_group_focus_obj(chatInput);
++        lv_group_set_editing(group, true);
++    } else {
++        lv_group_set_editing(group, false);
++        lv_group_focus_obj(dockBtn[current]);
++    }
++}
++
++void MtDarkUI::focusDock()
++{
++    if (!group)
++        return;
++    lv_group_set_editing(group, false);
++    lv_group_focus_obj(dockBtn[current]);
++}
++
++/** Shared keyboard / trackball handler for every focusable object. */
++void MtDarkUI::onKey(lv_event_t *e)
++{
++    MtDarkUI &ui = *(MtDarkUI *)lv_event_get_user_data(e);
++    lv_obj_t *target = lv_event_get_target_obj(e);
++    uint32_t key = lv_event_get_key(e);
++
++    const bool isTextarea = lv_obj_check_type(target, &lv_textarea_class);
++    const bool isSlider = lv_obj_check_type(target, &lv_slider_class);
++    bool isDock = false;
++    for (int i = 0; i < TabCount; i++)
++        isDock |= (target == ui.dockBtn[i]);
++
++    if (key == LV_KEY_ESC) {
++        ui.focusDock();
++        return;
++    }
++
++    if (isTextarea) {
++        // trackball left on an empty input = leave the text field
++        if ((key == LV_KEY_DOWN || key == LV_KEY_LEFT) && lv_textarea_get_text(target)[0] == '\0')
++            ui.focusDock();
++        return; // all other keys are text input
++    }
++
++    if (isDock) {
++        // trackball left/right arrive as KEY_DOWN/KEY_UP (see EncoderInputDriver type 3)
++        if (key == LV_KEY_DOWN || key == LV_KEY_LEFT) {
++            ui.switchTab((Tab)((ui.current + TabCount - 1) % TabCount));
++            return;
++        }
++        if (key == LV_KEY_UP || key == LV_KEY_RIGHT) {
++            ui.switchTab((Tab)((ui.current + 1) % TabCount));
++            return;
++        }
++    }
++
++    if (isSlider)
++        return; // slider consumes left/right itself
++
++    switch (key) {
++    case 'h': case 'H': case '1': ui.switchTab(TabHome); break;
++    case 'c': case 'C': case '2': ui.switchTab(TabChat); break;
++    case 'n': case 'N': case '3': ui.switchTab(TabNodes); break;
++    case 'r': case 'R': case '4': ui.switchTab(TabRadar); break;
++    case 's': case 'S': case '5': ui.switchTab(TabScan); break;
++    case 'i': case 'I': case '6': ui.switchTab(TabSetup); break;
++    case 'p': case 'P':
++        if (ui.current == TabScan)
++            ui.resetPeak();
++        break;
++    case 'w': case 'W':
++        if (ui.current == TabScan)
++            lv_obj_send_event(ui.btnWf, LV_EVENT_CLICKED, nullptr);
++        break;
++    default:
++        break;
++    }
++}
++
++// ============================================================================ HOME
++void MtDarkUI::buildHome(lv_obj_t *p)
++{
++    const int32_t gap = 5, kpiW = (IN_W - 2 * gap) / 3, kpiH = 46;
++    const char *titles[3] = {"NODI ATTIVI", "ULTIMO SNR", "CH. UTIL"};
++    const char *units[3] = {"", "dB", "%"};
++    lv_obj_t **vals[3] = {&lblNodes, &lblSnr, &lblChUtil};
++    lv_color_t colors[3] = {col::text(), col::emerald(), col::cyan()};
++    for (int i = 0; i < 3; i++) {
++        lv_obj_t *c = makeCard(p, kpiW, kpiH);
++        lv_obj_set_pos(c, i * (kpiW + gap), 0);
++        lv_obj_t *t = makeLabel(c, F10, col::muted(), titles[i]);
++        lv_obj_align(t, LV_ALIGN_TOP_LEFT, 0, -1);
++        *vals[i] = makeLabel(c, F20, colors[i], "--");
++        lv_obj_align(*vals[i], LV_ALIGN_BOTTOM_LEFT, 0, 3);
++        if (i == 0) {
++            lblNodesSub = makeLabel(c, F10, col::emerald(), "");
++            lv_obj_align(lblNodesSub, LV_ALIGN_BOTTOM_RIGHT, 0, 0);
++        } else {
++            lv_obj_t *u = makeLabel(c, F10, col::muted(), units[i]);
++            lv_obj_align(u, LV_ALIGN_BOTTOM_RIGHT, 0, 0);
++        }
++    }
++
++    // last message card (clickable -> chat)
++    lv_obj_t *mc = lv_button_create(p);
++    lv_obj_remove_style_all(mc);
++    lv_obj_add_style(mc, &stCard, 0);
++    lv_obj_set_style_bg_color(mc, col::cardActive(), LV_STATE_PRESSED);
++    lv_obj_set_size(mc, IN_W, 74);
++    lv_obj_set_pos(mc, 0, kpiH + gap);
++    lv_obj_set_scrollable(mc, false);
++    focusable(mc, TabHome);
++    lv_obj_add_event_cb(
++        mc, [](lv_event_t *) { MtDarkUI::instance().switchTab(TabChat); }, LV_EVENT_CLICKED, nullptr);
++
++    lv_obj_t *badge = lv_obj_create(mc);
++    lv_obj_remove_style_all(badge);
++    lv_obj_set_size(badge, LV_SIZE_CONTENT, 15);
++    lv_obj_set_style_pad_hor(badge, 5, 0);
++    lv_obj_set_style_radius(badge, 3, 0);
++    lv_obj_set_style_bg_opa(badge, LV_OPA_COVER, 0);
++    lv_obj_set_style_bg_color(badge, col::emeraldDim(), 0);
++    lv_obj_align(badge, LV_ALIGN_TOP_LEFT, 0, 0);
++    lblLastCh = makeLabel(badge, F10, col::emerald(), "PRIMARY CH");
++    lv_obj_center(lblLastCh);
++
++    lblLastFrom = makeLabel(mc, F14, col::emerald(), "Nessun messaggio");
++    lv_obj_align_to(lblLastFrom, badge, LV_ALIGN_OUT_RIGHT_MID, 7, 0);
++    lv_obj_set_user_data(mc, badge);
++
++    lblLastMeta = makeLabel(mc, F10, col::muted(), "");
++    lv_obj_align(lblLastMeta, LV_ALIGN_TOP_RIGHT, 0, 1);
++
++    lblLastText = makeLabel(mc, F12, col::text(), "I messaggi ricevuti appariranno qui.");
++    lv_obj_set_width(lblLastText, IN_W - 14);
++    lv_obj_set_height(lblLastText, 30);
++    lv_label_set_long_mode(lblLastText, LV_LABEL_LONG_MODE_DOTS);
++    lv_obj_align(lblLastText, LV_ALIGN_TOP_LEFT, 0, 19);
++
++    lv_obj_t *hint = makeLabel(mc, F10, col::muted(), "Premi per aprire Chat / Rispondi");
++    lv_obj_align(hint, LV_ALIGN_BOTTOM_LEFT, 0, 1);
++    lv_obj_t *arrow = makeLabel(mc, F10, col::emerald(), LV_SYMBOL_RIGHT);
++    lv_obj_align(arrow, LV_ALIGN_BOTTOM_RIGHT, 0, 1);
++
++    // quick actions
++    const int32_t by = kpiH + gap + 74 + gap, bh = VIEW_H - 2 * PAD - by, bw = (IN_W - gap) / 2;
++    // icon (built-in font, has LV_SYMBOL glyphs) + text (device-ui font, has accents) side by side
++    auto iconize = [](lv_obj_t *btn, const char *icon) {
++        lv_obj_t *txt = lv_obj_get_child(btn, 0);
++        lv_obj_set_flex_flow(btn, LV_FLEX_FLOW_ROW);
++        lv_obj_set_flex_align(btn, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
++        lv_obj_set_style_pad_column(btn, 7, 0);
++        lv_obj_t *ic = lv_label_create(btn);
++        lv_obj_set_style_text_font(ic, F16, 0);
++        lv_obj_set_style_text_color(ic, lv_obj_get_style_text_color(txt, LV_PART_MAIN), 0);
++        lv_label_set_text(ic, icon);
++        lv_obj_move_to_index(ic, 0);
++    };
++    lv_obj_t *bPos = makeButton(p, bw, bh, "INVIA POSIZIONE", col::emerald(), col::emeraldDim(), col::emerald());
++    iconize(bPos, LV_SYMBOL_GPS);
++    lv_obj_set_pos(bPos, 0, by);
++    focusable(bPos, TabHome);
++    lv_obj_add_event_cb(
++        bPos,
++        [](lv_event_t *) {
++            MtDarkUI &ui = MtDarkUI::instance();
++            if (ui.cb.sendPosition)
++                ui.cb.sendPosition();
++            ui.flashRadio(RadioState::Tx);
++        },
++        LV_EVENT_CLICKED, nullptr);
++
++    lv_obj_t *bScan = makeButton(p, bw, bh, "SPETTRO 868", col::cyan(), col::card(), col::border());
++    iconize(bScan, LV_SYMBOL_WIFI);
++    lv_obj_set_pos(bScan, bw + gap, by);
++    focusable(bScan, TabHome);
++    lv_obj_add_event_cb(
++        bScan, [](lv_event_t *) { MtDarkUI::instance().switchTab(TabScan); }, LV_EVENT_CLICKED, nullptr);
++}
++
++void MtDarkUI::setChannelUtil(float percent)
++{
++    if (!lblChUtil)
++        return;
++    char b[16];
++    snprintf(b, sizeof(b), "%.1f", (double)percent);
++    lv_label_set_text(lblChUtil, b);
++    lv_obj_set_style_text_color(lblChUtil, percent < 25 ? col::cyan() : (percent < 40 ? col::amber() : col::red()), 0);
++}
++
++void MtDarkUI::setLastSnr(float snr)
++{
++    if (!lblSnr)
++        return;
++    char b[16];
++    fmtSnr(b, sizeof(b), snr, false);
++    lv_label_set_text(lblSnr, b);
++    lv_obj_set_style_text_color(lblSnr, snrColor(snr), 0);
++}
++
++void MtDarkUI::updateHomeNodes()
++{
++    if (!lblNodes)
++        return;
++    unsigned online = 0, total = 0;
++    for (auto &kv : nodes) {
++        if (kv.first == ownNode)
++            continue;
++        total++;
++        if (epoch && kv.second.lastHeard && epoch - kv.second.lastHeard < 2 * 3600)
++            online++;
++    }
++    lv_label_set_text_fmt(lblNodes, "%u", online);
++    lv_label_set_text_fmt(lblNodesSub, "/ %u", total);
++}
++
++// ============================================================================ CHAT
++void MtDarkUI::buildChat(lv_obj_t *p)
++{
++    chipRow = lv_obj_create(p);
++    noPad(chipRow);
++    lv_obj_set_size(chipRow, IN_W - 56, 22);
++    lv_obj_set_pos(chipRow, 0, 0);
++    lv_obj_set_flex_flow(chipRow, LV_FLEX_FLOW_ROW);
++    lv_obj_set_style_pad_column(chipRow, 5, 0);
++    lv_obj_set_scrollable(chipRow, true);
++    lv_obj_set_scroll_dir(chipRow, LV_DIR_HOR);
++    lv_obj_set_scrollbar_mode(chipRow, LV_SCROLLBAR_MODE_OFF);
++
++    lblCrypto = makeLabel(p, F10, col::muted(), "");
++    lv_obj_align(lblCrypto, LV_ALIGN_TOP_RIGHT, 0, 5);
++
++    chatArea = lv_obj_create(p);
++    noPad(chatArea);
++    lv_obj_set_size(chatArea, IN_W, VIEW_H - 2 * PAD - 22 - 4 - 30 - 4);
++    lv_obj_set_pos(chatArea, 0, 26);
++
++    lv_obj_t *inRow = makeCard(p, IN_W, 30);
++    lv_obj_set_style_pad_all(inRow, 0, 0);
++    lv_obj_set_style_radius(inRow, 6, 0);
++    lv_obj_align(inRow, LV_ALIGN_BOTTOM_LEFT, 0, 0);
++    lv_obj_t *prompt = makeLabel(inRow, F14, col::emerald(), ">");
++    lv_obj_align(prompt, LV_ALIGN_LEFT_MID, 7, 0);
++
++    chatInput = lv_textarea_create(inRow);
++    lv_obj_remove_style_all(chatInput);
++    lv_obj_set_size(chatInput, IN_W - 22 - 52, 28);
++    lv_obj_align(chatInput, LV_ALIGN_LEFT_MID, 20, 0);
++    lv_textarea_set_one_line(chatInput, true);
++    lv_textarea_set_max_length(chatInput, 200);
++    lv_textarea_set_placeholder_text(chatInput, "Scrivi con tastiera T-Deck...");
++    lv_obj_set_style_text_font(chatInput, F12, 0);
++    lv_obj_set_style_text_color(chatInput, col::text(), 0);
++    lv_obj_set_style_text_color(chatInput, col::muted(), LV_PART_TEXTAREA_PLACEHOLDER);
++    lv_obj_set_style_pad_top(chatInput, 7, 0);
++    lv_obj_set_style_border_color(chatInput, col::emerald(), LV_PART_CURSOR);
++    lv_obj_set_style_border_width(chatInput, 1, LV_PART_CURSOR);
++    lv_obj_set_style_border_side(chatInput, LV_BORDER_SIDE_LEFT, LV_PART_CURSOR);
++    lv_obj_set_style_bg_opa(chatInput, LV_OPA_TRANSP, LV_PART_CURSOR);
++    focusable(chatInput, TabChat);
++    lv_obj_add_event_cb(
++        chatInput, [](lv_event_t *) { MtDarkUI::instance().sendFromInput(); }, LV_EVENT_READY, nullptr);
++
++    btnTx = makeButton(inRow, 44, 22, "TX", col::bg(), col::emerald(), col::emerald());
++    lv_obj_set_style_radius(btnTx, 5, 0);
++    lv_obj_set_style_text_font(lv_obj_get_child(btnTx, 0), F14, 0);
++    lv_obj_align(btnTx, LV_ALIGN_RIGHT_MID, -4, 0);
++    focusable(btnTx, TabChat);
++    lv_obj_add_event_cb(
++        btnTx, [](lv_event_t *) { MtDarkUI::instance().sendFromInput(); }, LV_EVENT_CLICKED, nullptr);
++
++    setChannel(0, "LongFast", "");
++}
++
++static lv_obj_t *makeChip(lv_obj_t *row, const char *txt, lv_style_t *focusStyle)
++{
++    lv_obj_t *chip = lv_button_create(row);
++    lv_obj_remove_style_all(chip);
++    lv_obj_set_size(chip, LV_SIZE_CONTENT, 22);
++    lv_obj_set_style_pad_hor(chip, 8, 0);
++    lv_obj_set_style_radius(chip, 5, 0);
++    lv_obj_set_style_bg_opa(chip, LV_OPA_COVER, 0);
++    lv_obj_set_style_bg_color(chip, col::card(), 0);
++    lv_obj_set_style_border_width(chip, 1, 0);
++    lv_obj_set_style_border_color(chip, col::border(), 0);
++    lv_obj_add_style(chip, focusStyle, LV_STATE_FOCUS_KEY);
++    lv_obj_t *l = lv_label_create(chip);
++    lv_obj_set_style_text_font(l, F12, 0);
++    lv_obj_set_style_text_color(l, col::muted(), 0);
++    lv_label_set_text(l, txt);
++    lv_obj_center(l);
++    return chip;
++}
++
++void MtDarkUI::ensureChip(uint32_t conv)
++{
++    Conversation &c = convs[conv];
++    char txt[48];
++    if (conv < 8)
++        snprintf(txt, sizeof(txt), "#%s", c.name.empty() ? "canale" : c.name.c_str());
++    else
++        snprintf(txt, sizeof(txt), "@%s", c.name.empty() ? "DM" : c.name.c_str());
++    if (!c.chip) {
++        c.chip = makeChip(chipRow, txt, &stFocus);
++        lv_obj_set_user_data(c.chip, (void *)(uintptr_t)conv);
++        lv_obj_add_event_cb(
++            c.chip,
++            [](lv_event_t *e) {
++                auto conv = (uint32_t)(uintptr_t)lv_obj_get_user_data(lv_event_get_target_obj(e));
++                MtDarkUI::instance().selectConversation(conv);
++            },
++            LV_EVENT_CLICKED, nullptr);
++        focusable(c.chip, TabChat);
++        if (current == TabChat)
++            rebuildGroup();
++    } else {
++        lv_label_set_text(lv_obj_get_child(c.chip, 0), txt);
++    }
++    if (!c.list) {
++        c.list = lv_obj_create(chatArea);
++        noPad(c.list);
++        lv_obj_set_size(c.list, IN_W, lv_obj_get_style_height(chatArea, LV_PART_MAIN));
++        lv_obj_set_scrollable(c.list, true);
++        lv_obj_set_scroll_dir(c.list, LV_DIR_VER);
++        lv_obj_set_scrollbar_mode(c.list, LV_SCROLLBAR_MODE_ACTIVE);
++        lv_obj_set_flex_flow(c.list, LV_FLEX_FLOW_COLUMN);
++        lv_obj_set_style_pad_row(c.list, 5, 0);
++        lv_obj_set_hidden(c.list, true);
++    }
++    if (convs.size() == 1)
++        selectConversation(conv);
++}
++
++lv_obj_t *MtDarkUI::conversationList(uint32_t conv)
++{
++    ensureChip(conv);
++    return convs[conv].list;
++}
++
++void MtDarkUI::setChannel(uint8_t idx, const char *name, const char *crypto)
++{
++    Conversation &c = convs[idx];
++    c.name = name ? name : "";
++    c.crypto = crypto ? crypto : "";
++    ensureChip(idx);
++    if (activeConv == idx)
++        lv_label_set_text(lblCrypto, c.crypto.c_str());
++}
++
++void MtDarkUI::setDirectName(uint32_t node, const char *shortName)
++{
++    Conversation &c = convs[node];
++    if (shortName && *shortName && c.name != shortName) {
++        c.name = shortName;
++        if (c.chip)
++            ensureChip(node); // relabel
++    }
++    ensureChip(node);
++}
++
++void MtDarkUI::selectConversation(uint32_t conv)
++{
++    activeConv = conv;
++    for (auto &kv : convs) {
++        bool on = kv.first == conv;
++        if (kv.second.list) {
++            if (on)
++                lv_obj_set_hidden(kv.second.list, false);
++            else
++                lv_obj_set_hidden(kv.second.list, true);
++        }
++        if (kv.second.chip) {
++            lv_obj_set_style_bg_color(kv.second.chip, on ? col::emerald() : col::card(), 0);
++            lv_obj_set_style_border_color(kv.second.chip, on ? col::emerald() : col::border(), 0);
++            lv_obj_set_style_text_color(lv_obj_get_child(kv.second.chip, 0), on ? col::bg() : col::muted(), 0);
++        }
++    }
++    Conversation &c = convs[conv];
++    lv_label_set_text(lblCrypto, conv < 8 ? c.crypto.c_str() : "PKI");
++    if (c.list)
++        lv_obj_scroll_to_y(c.list, LV_COORD_MAX, LV_ANIM_OFF);
++}
++
++uint32_t MtDarkUI::addMessage(uint32_t conv, const char *from, const char *text, uint32_t when, bool mine, bool restoring)
++{
++    lv_obj_t *list = conversationList(conv);
++    Conversation &c = convs[conv];
++
++    // keep RAM bounded
++    while (c.count >= MAX_MSGS_PER_CONV && lv_obj_get_child_count(list) > 0) {
++        lv_obj_delete(lv_obj_get_child(list, 0));
++        c.count--;
++    }
++
++    lv_obj_t *wrap = lv_obj_create(list);
++    noPad(wrap);
++    lv_obj_set_size(wrap, lv_pct(100), LV_SIZE_CONTENT);
++
++    lv_obj_t *b = lv_obj_create(wrap);
++    lv_obj_remove_style_all(b);
++    lv_obj_set_size(b, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
++    lv_obj_set_style_max_width(b, 262, 0);
++    lv_obj_set_style_pad_hor(b, 8, 0);
++    lv_obj_set_style_pad_ver(b, 5, 0);
++    lv_obj_set_style_radius(b, 7, 0);
++    lv_obj_set_style_border_width(b, 1, 0);
++    lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
++    lv_obj_set_style_bg_color(b, mine ? col::emeraldDim() : col::card(), 0);
++    lv_obj_set_style_border_color(b, mine ? col::emerald() : col::border(), 0);
++    lv_obj_set_flex_flow(b, LV_FLEX_FLOW_COLUMN);
++    lv_obj_set_style_pad_row(b, 2, 0);
++    lv_obj_set_scrollable(b, false);
++    lv_obj_align(b, mine ? LV_ALIGN_TOP_RIGHT : LV_ALIGN_TOP_LEFT, 0, 0);
++
++    lv_obj_t *head = lv_obj_create(b);
++    noPad(head);
++    lv_obj_set_size(head, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
++    lv_obj_set_flex_flow(head, LV_FLEX_FLOW_ROW);
++    lv_obj_set_style_pad_column(head, 6, 0);
++    makeLabel(head, F10, mine ? col::emerald() : col::cyan(), from ? from : "?");
++    char clk[8];
++    fmtClock(clk, sizeof(clk), when);
++    makeLabel(head, F10, col::muted(), clk);
++    uint32_t id = 0;
++    if (mine) {
++        lv_obj_t *st = makeLabel(head, F10, col::muted(), LV_SYMBOL_REFRESH);
++        id = nextMsgId++;
++        msgStatus[id] = st;
++    }
++
++    lv_obj_t *body = makeLabel(b, F12, col::text(), text ? text : "");
++    lv_label_set_long_mode(body, LV_LABEL_LONG_MODE_WRAP);
++    lv_obj_set_style_max_width(body, 246, 0);
++    lv_obj_set_width(body, LV_SIZE_CONTENT);
++
++    c.count++;
++    lv_obj_scroll_to_y(list, LV_COORD_MAX, LV_ANIM_OFF);
++
++    if (!mine) {
++        // home card: last received message
++        lastMsgEpoch = when;
++        lv_label_set_text(lblLastFrom, from ? from : "?");
++        lv_obj_t *badge = (lv_obj_t *)lv_obj_get_user_data(lv_obj_get_parent(lblLastFrom));
++        if (conv < 8)
++            lv_label_set_text(lblLastCh, conv == 0 ? "PRIMARY CH" : (std::string("CH ") + std::to_string(conv)).c_str());
++        else
++            lv_label_set_text(lblLastCh, "DIRETTO");
++        lv_obj_update_layout(badge);
++        lv_obj_align_to(lblLastFrom, badge, LV_ALIGN_OUT_RIGHT_MID, 7, 0);
++        char q[240];
++        snprintf(q, sizeof(q), "\"%s\"", text ? text : "");
++        lv_label_set_text(lblLastText, q);
++        if (!restoring)
++            flashRadio(RadioState::Rx);
++    }
++    return id;
++}
++
++void MtDarkUI::setMessageStatus(uint32_t id, int status)
++{
++    auto it = msgStatus.find(id);
++    if (it == msgStatus.end())
++        return;
++    if (status == 1) {
++        lv_label_set_text(it->second, LV_SYMBOL_OK);
++        lv_obj_set_style_text_color(it->second, col::emerald(), 0);
++    } else if (status == 2) {
++        lv_label_set_text(it->second, LV_SYMBOL_CLOSE);
++        lv_obj_set_style_text_color(it->second, col::red(), 0);
++    }
++    if (status != 0)
++        msgStatus.erase(it);
++}
++
++void MtDarkUI::sendFromInput()
++{
++    const char *txt = lv_textarea_get_text(chatInput);
++    if (!txt || !*txt)
++        return;
++    std::string msg = txt;
++    lv_textarea_set_text(chatInput, "");
++    if (cb.sendText)
++        cb.sendText(activeConv, msg.c_str()); // adapter adds the bubble (needs request id)
++    flashRadio(RadioState::Tx);
++}
++
++// ============================================================================ NODES
++void MtDarkUI::buildNodes(lv_obj_t *p)
++{
++    lv_obj_t *h1 = makeLabel(p, F10, col::muted(), "NODO / RUOLO");
++    lv_obj_set_pos(h1, 2, 0);
++    lv_obj_t *h2 = makeLabel(p, F10, col::muted(), "DIST • SNR • BATT");
++    lv_obj_align(h2, LV_ALIGN_TOP_RIGHT, -2, 0);
++
++    nodeList = lv_obj_create(p);
++    noPad(nodeList);
++    lv_obj_set_size(nodeList, IN_W, VIEW_H - 2 * PAD - 16);
++    lv_obj_set_pos(nodeList, 0, 16);
++    lv_obj_set_scrollable(nodeList, true);
++    lv_obj_set_scroll_dir(nodeList, LV_DIR_VER);
++    lv_obj_set_scrollbar_mode(nodeList, LV_SCROLLBAR_MODE_ACTIVE);
++    lv_obj_set_flex_flow(nodeList, LV_FLEX_FLOW_COLUMN);
++    lv_obj_set_style_pad_row(nodeList, 5, 0);
++}
++
++void MtDarkUI::setOwnNode(uint32_t num) { ownNode = num; }
++
++void MtDarkUI::upsertNode(const NodeView &n)
++{
++    NodeView &dst = nodes[n.num];
++    dst = n;
++    nodesDirty = true;
++    if (n.num == ownNode && n.hasPos)
++        setOwnPosition(n.lat, n.lon, true);
++}
++
++void MtDarkUI::removeNode(uint32_t num)
++{
++    nodes.erase(num);
++    nodesDirty = true;
++}
++
++void MtDarkUI::setOwnPosition(double lat, double lon, bool valid)
++{
++    ownLat = lat;
++    ownLon = lon;
++    ownPosValid = valid && !(lat == 0 && lon == 0);
++    nodesDirty = true;
++}
++
++void MtDarkUI::refreshNodesList()
++{
++    nodesDirty = false;
++    nodesRefreshedAt = now;
++    updateHomeNodes();
++    if (!nodeList)
++        return;
++
++    std::vector<const NodeView *> sorted;
++    for (auto &kv : nodes)
++        if (kv.first != ownNode)
++            sorted.push_back(&kv.second);
++    std::sort(sorted.begin(), sorted.end(), [](const NodeView *a, const NodeView *b) { return a->lastHeard > b->lastHeard; });
++    if (sorted.size() > MAX_NODE_ROWS)
++        sorted.resize(MAX_NODE_ROWS);
++
++    // keep the focused row across rebuilds
++    uint32_t focusedNum = 0;
++    lv_obj_t *f = group ? lv_group_get_focused(group) : nullptr;
++    if (f && lv_obj_get_parent(f) == nodeList)
++        focusedNum = (uint32_t)(uintptr_t)lv_obj_get_user_data(f);
++    int32_t scrollY = lv_obj_get_scroll_y(nodeList);
++
++    lv_obj_clean(nodeList);
++    lv_obj_t *refocus = nullptr;
++    for (const NodeView *n : sorted) {
++        lv_obj_t *row = lv_button_create(nodeList);
++        lv_obj_remove_style_all(row);
++        lv_obj_add_style(row, &stCard, 0);
++        lv_obj_add_style(row, &stFocus, LV_STATE_FOCUS_KEY);
++        lv_obj_set_style_bg_color(row, col::cardActive(), LV_STATE_FOCUS_KEY);
++        lv_obj_set_style_pad_hor(row, 8, 0);
++        lv_obj_set_style_pad_ver(row, 5, 0);
++        lv_obj_set_size(row, IN_W - 4, 42);
++        lv_obj_set_scrollable(row, false);
++        lv_obj_set_user_data(row, (void *)(uintptr_t)n->num);
++        lv_obj_add_event_cb(row, onKey, LV_EVENT_KEY, this);
++        lv_obj_add_event_cb(
++            row,
++            [](lv_event_t *e) {
++                MtDarkUI &ui = MtDarkUI::instance();
++                ui.radarSel = (uint32_t)(uintptr_t)lv_obj_get_user_data(lv_event_get_target_obj(e));
++                ui.switchTab(TabRadar);
++            },
++            LV_EVENT_CLICKED, nullptr);
++
++        const char *name = !n->longName.empty() ? n->longName.c_str() : (!n->shortName.empty() ? n->shortName.c_str() : "?");
++        lv_obj_t *ln = makeLabel(row, F14, col::text(), name);
++        lv_label_set_long_mode(ln, LV_LABEL_LONG_MODE_DOTS);
++        lv_obj_set_style_max_width(ln, 150, 0);
++        lv_obj_set_width(ln, LV_SIZE_CONTENT);
++        lv_obj_align(ln, LV_ALIGN_TOP_LEFT, 0, -2);
++
++        if (!n->role.empty()) {
++            bool infra = n->role.find("ROUTER") != std::string::npos || n->role.find("REPEATER") != std::string::npos;
++            lv_obj_t *rb = lv_obj_create(row);
++            lv_obj_remove_style_all(rb);
++            lv_obj_set_size(rb, LV_SIZE_CONTENT, 14);
++            lv_obj_set_style_pad_hor(rb, 4, 0);
++            lv_obj_set_style_radius(rb, 3, 0);
++            lv_obj_set_style_border_width(rb, 1, 0);
++            lv_obj_set_style_border_color(rb, infra ? col::cyan() : col::muted(), 0);
++            lv_obj_set_style_bg_opa(rb, LV_OPA_COVER, 0);
++            lv_obj_set_style_bg_color(rb, infra ? col::cyanDim() : col::slate(), 0);
++            lv_obj_t *rl = makeLabel(rb, F10, infra ? col::cyan() : col::muted(), n->role.c_str());
++            lv_obj_center(rl);
++            lv_obj_update_layout(ln);
++            lv_obj_align_to(rb, ln, LV_ALIGN_OUT_RIGHT_MID, 6, 0);
++        }
++
++        char ago[12], hops[12], sub[64];
++        fmtAgo(ago, sizeof(ago), epoch, n->lastHeard);
++        if (n->hops == 0xFF)
++            snprintf(hops, sizeof(hops), "? hop");
++        else
++            snprintf(hops, sizeof(hops), "%u hop", n->hops);
++        snprintf(sub, sizeof(sub), "!%08x • %s • %s", (unsigned)n->num, hops, ago);
++        lv_obj_t *ls = makeLabel(row, F10, col::muted(), sub);
++        lv_obj_align(ls, LV_ALIGN_BOTTOM_LEFT, 0, 1);
++
++        char snr[16];
++        fmtSnr(snr, sizeof(snr), n->snr, true);
++        lv_obj_t *lsnr = makeLabel(row, F14, snrColor(n->snr), snr);
++        lv_obj_align(lsnr, LV_ALIGN_TOP_RIGHT, 0, -2);
++
++        char dist[20] = "-- km", batt[12] = "--", right[40];
++        if (ownPosValid && n->hasPos) {
++            double km = haversineKm(ownLat, ownLon, n->lat, n->lon);
++            snprintf(dist, sizeof(dist), km < 10 ? "%.2f km" : "%.1f km", km);
++        }
++        if (n->battery > 100)
++            snprintf(batt, sizeof(batt), "USB");
++        else if (n->battery >= 0)
++            snprintf(batt, sizeof(batt), "%d%%", n->battery);
++        snprintf(right, sizeof(right), "%s • %s", dist, batt);
++        lv_obj_t *lr = makeLabel(row, F10, col::muted(), right);
++        lv_obj_align(lr, LV_ALIGN_BOTTOM_RIGHT, 0, 1);
++
++        if (n->num == focusedNum)
++            refocus = row;
++    }
++
++    if (sorted.empty()) {
++        lv_obj_t *e = makeLabel(nodeList, F12, col::muted(), "Nessun nodo ancora ricevuto.\nResta in ascolto qualche minuto.");
++        lv_obj_set_style_pad_top(e, 30, 0);
++        lv_obj_set_width(e, IN_W);
++        lv_obj_set_style_text_align(e, LV_TEXT_ALIGN_CENTER, 0);
++    }
++
++    lv_obj_update_layout(nodeList);
++    lv_obj_scroll_to_y(nodeList, scrollY, LV_ANIM_OFF);
++    if (current == TabNodes) {
++        rebuildGroup();
++        if (refocus)
++            lv_group_focus_obj(refocus);
++    }
++}
++
++// ============================================================================ RADAR
++void MtDarkUI::buildRadar(lv_obj_t *p)
++{
++    const int32_t D = VIEW_H - 2 * PAD; // 170
++    radar = lv_obj_create(p);
++    lv_obj_remove_style_all(radar);
++    lv_obj_set_size(radar, D, D);
++    lv_obj_set_pos(radar, 0, 0);
++    lv_obj_set_style_radius(radar, LV_RADIUS_CIRCLE, 0);
++    lv_obj_set_style_bg_opa(radar, LV_OPA_COVER, 0);
++    lv_obj_set_style_bg_color(radar, col::card(), 0);
++    lv_obj_set_style_border_width(radar, 1, 0);
++    lv_obj_set_style_border_color(radar, col::border(), 0);
++    lv_obj_set_scrollable(radar, false);
++
++    // inner rings
++    for (int r = 1; r <= 2; r++) {
++        int32_t d = D * r / 3;
++        lv_obj_t *ring = lv_obj_create(radar);
++        lv_obj_remove_style_all(ring);
++        lv_obj_set_size(ring, d, d);
++        lv_obj_set_style_radius(ring, LV_RADIUS_CIRCLE, 0);
++        lv_obj_set_style_border_width(ring, 1, 0);
++        lv_obj_set_style_border_color(ring, col::border(), 0);
++        lv_obj_center(ring);
++    }
++    // crosshair
++    for (int i = 0; i < 2; i++) {
++        lv_obj_t *ln = lv_obj_create(radar);
++        lv_obj_remove_style_all(ln);
++        lv_obj_set_style_bg_opa(ln, LV_OPA_COVER, 0);
++        lv_obj_set_style_bg_color(ln, col::border(), 0);
++        lv_obj_set_size(ln, i ? 1 : D - 2, i ? D - 2 : 1);
++        lv_obj_center(ln);
++    }
++    struct {
++        const char *t;
++        lv_align_t a;
++        int x, y;
++        bool green;
++    } card[] = {{"N", LV_ALIGN_TOP_MID, 0, 5, true},
++                {"S", LV_ALIGN_BOTTOM_MID, 0, -5, false},
++                {"O", LV_ALIGN_LEFT_MID, 6, 0, false},
++                {"E", LV_ALIGN_RIGHT_MID, -6, 0, false}};
++    for (auto &c : card) {
++        lv_obj_t *l = makeLabel(radar, F10, c.green ? col::emerald() : col::muted(), c.t);
++        lv_obj_align(l, c.a, c.x, c.y);
++    }
++    radarRange = makeLabel(p, F10, col::muted(), "");
++    lv_obj_set_pos(radarRange, 2, D - 12);
++
++    for (int i = 0; i < MAX_RADAR_DOTS; i++) {
++        lv_obj_t *d = lv_obj_create(radar);
++        lv_obj_remove_style_all(d);
++        lv_obj_set_size(d, 8, 8);
++        lv_obj_set_style_radius(d, LV_RADIUS_CIRCLE, 0);
++        lv_obj_set_style_bg_opa(d, LV_OPA_COVER, 0);
++        lv_obj_set_style_bg_color(d, col::amber(), 0);
++        lv_obj_set_hidden(d, true);
++        radarDots.push_back(d);
++    }
++    lv_obj_t *me = lv_obj_create(radar);
++    lv_obj_remove_style_all(me);
++    lv_obj_set_size(me, 12, 12);
++    lv_obj_set_style_radius(me, LV_RADIUS_CIRCLE, 0);
++    lv_obj_set_style_bg_opa(me, LV_OPA_COVER, 0);
++    lv_obj_set_style_bg_color(me, col::cyan(), 0);
++    lv_obj_center(me);
++
++    // target panel
++    const int32_t cw = IN_W - D - 8;
++    lv_obj_t *info = makeCard(p, cw, D);
++    lv_obj_set_pos(info, D + 8, 0);
++    lv_obj_set_style_pad_all(info, 8, 0);
++    lv_obj_t *t = makeLabel(info, F10, col::muted(), "TARGET SELEZIONATO");
++    lv_obj_set_pos(t, 0, 0);
++    lblTgtName = makeLabel(info, F14, col::emerald(), "--");
++    lv_label_set_long_mode(lblTgtName, LV_LABEL_LONG_MODE_DOTS);
++    lv_obj_set_width(lblTgtName, cw - 16);
++    lv_obj_set_pos(lblTgtName, 0, 16);
++    lblTgtRole = makeLabel(info, F10, col::muted(), "");
++    lv_obj_set_pos(lblTgtRole, 0, 36);
++
++    const char *rows[3] = {"Distanza:", "Azimut:", "Segnale:"};
++    lv_obj_t **vals[3] = {&lblTgtDist, &lblTgtAz, &lblTgtSnr};
++    for (int i = 0; i < 3; i++) {
++        lv_obj_t *k = makeLabel(info, F12, col::muted(), rows[i]);
++        lv_obj_set_pos(k, 0, 56 + i * 19);
++        *vals[i] = makeLabel(info, F12, i == 1 ? col::cyan() : col::text(), "--");
++        lv_obj_align(*vals[i], LV_ALIGN_TOP_RIGHT, 0, 56 + i * 19);
++    }
++    lv_obj_t *bNext = makeButton(info, cw - 16, 24, "PROSSIMO NODO " LV_SYMBOL_LOOP, col::emerald(), col::emeraldDim(),
++                                 col::emeraldDim());
++    lv_obj_set_style_text_font(lv_obj_get_child(bNext, 0), F10, 0);
++    lv_obj_align(bNext, LV_ALIGN_BOTTOM_MID, 0, 0);
++    focusable(bNext, TabRadar);
++    lv_obj_add_event_cb(
++        bNext, [](lv_event_t *) { MtDarkUI::instance().selectRadarNode(+1); }, LV_EVENT_CLICKED, nullptr);
++}
++
++const NodeView *MtDarkUI::radarTarget() const
++{
++    auto it = nodes.find(radarSel);
++    return it == nodes.end() ? nullptr : &it->second;
++}
++
++void MtDarkUI::selectRadarNode(int step)
++{
++    std::vector<uint32_t> ids;
++    for (auto &kv : nodes)
++        if (kv.first != ownNode && kv.second.hasPos)
++            ids.push_back(kv.first);
++    if (ids.empty())
++        for (auto &kv : nodes)
++            if (kv.first != ownNode)
++                ids.push_back(kv.first);
++    if (ids.empty())
++        return;
++    auto it = std::find(ids.begin(), ids.end(), radarSel);
++    int idx = it == ids.end() ? 0 : (int)(it - ids.begin()) + step;
++    idx = (idx % (int)ids.size() + (int)ids.size()) % (int)ids.size();
++    radarSel = ids[idx];
++    refreshRadar();
++}
++
++void MtDarkUI::refreshRadar()
++{
++    if (!radar)
++        return;
++    const int32_t D = lv_obj_get_width(radar), R = D / 2 - 10;
++
++    if (!radarTarget()) {
++        uint32_t best = 0, bestHeard = 0;
++        bool bestPos = false;
++        for (auto &kv : nodes) {
++            const NodeView &n = kv.second;
++            if (n.num == ownNode)
++                continue;
++            bool better = (n.hasPos && !bestPos) || (n.hasPos == bestPos && n.lastHeard >= bestHeard);
++            if (!best || better) {
++                best = n.num;
++                bestHeard = n.lastHeard;
++                bestPos = n.hasPos;
++            }
++        }
++        radarSel = best;
++    }
++    const NodeView *tgt = radarTarget();
++
++    // range: farthest positioned node, rounded up to a nice value
++    double maxKm = 0;
++    if (ownPosValid)
++        for (auto &kv : nodes)
++            if (kv.first != ownNode && kv.second.hasPos)
++                maxKm = std::max(maxKm, haversineKm(ownLat, ownLon, kv.second.lat, kv.second.lon));
++    static const double steps[] = {0.5, 1, 2, 5, 10, 20, 50, 100, 200, 500, 1000};
++    double range = 1000;
++    for (double s : steps)
++        if (maxKm <= s) {
++            range = s;
++            break;
++        }
++    if (ownPosValid)
++        lv_label_set_text_fmt(radarRange, "R %s km", range < 1 ? "0.5" : std::to_string((int)range).c_str());
++    else
++        lv_label_set_text(radarRange, "nessun fix GPS");
++
++    size_t used = 0;
++    if (ownPosValid) {
++        for (auto &kv : nodes) {
++            if (used >= radarDots.size())
++                break;
++            const NodeView &n = kv.second;
++            if (n.num == ownNode || !n.hasPos)
++                continue;
++            double km = haversineKm(ownLat, ownLon, n.lat, n.lon);
++            double br = bearingDeg(ownLat, ownLon, n.lat, n.lon) * M_PI / 180.0;
++            double rr = std::min(1.0, km / range) * R;
++            int32_t x = (int32_t)(D / 2 + rr * sin(br)), y = (int32_t)(D / 2 - rr * cos(br));
++            bool sel = tgt && n.num == tgt->num;
++            lv_obj_t *d = radarDots[used++];
++            int32_t sz = sel ? 14 : 8;
++            lv_obj_set_size(d, sz, sz);
++            lv_obj_set_pos(d, x - sz / 2, y - sz / 2);
++            lv_obj_set_style_bg_color(d, sel ? col::emerald() : col::amber(), 0);
++            lv_obj_set_style_border_width(d, sel ? 2 : 0, 0);
++            lv_obj_set_style_border_color(d, col::emeraldDim(), 0);
++            lv_obj_set_hidden(d, false);
++            if (sel)
++                lv_obj_move_foreground(d);
++        }
++    }
++    for (size_t i = used; i < radarDots.size(); i++)
++        lv_obj_set_hidden(radarDots[i], true);
++
++    if (!tgt) {
++        lv_label_set_text(lblTgtName, "--");
++        lv_label_set_text(lblTgtRole, "nessun nodo");
++        lv_label_set_text(lblTgtDist, "--");
++        lv_label_set_text(lblTgtAz, "--");
++        lv_label_set_text(lblTgtSnr, "--");
++        return;
++    }
++    lv_label_set_text(lblTgtName, !tgt->longName.empty() ? tgt->longName.c_str() : tgt->shortName.c_str());
++    char b[48];
++    if (tgt->hops == 0xFF)
++        snprintf(b, sizeof(b), "%s • ? HOP", tgt->role.c_str());
++    else
++        snprintf(b, sizeof(b), "%s • %u HOP", tgt->role.c_str(), tgt->hops);
++    lv_label_set_text(lblTgtRole, b);
++    if (ownPosValid && tgt->hasPos) {
++        double km = haversineKm(ownLat, ownLon, tgt->lat, tgt->lon);
++        double br = bearingDeg(ownLat, ownLon, tgt->lat, tgt->lon);
++        snprintf(b, sizeof(b), km < 10 ? "%.2f km" : "%.1f km", km);
++        lv_label_set_text(lblTgtDist, b);
++        snprintf(b, sizeof(b), "%03d° %s", (int)lround(br) % 360, compass8(br));
++        lv_label_set_text(lblTgtAz, b);
++    } else {
++        lv_label_set_text(lblTgtDist, tgt->hasPos ? "no GPS mio" : "no posiz.");
++        lv_label_set_text(lblTgtAz, "--");
++    }
++    fmtSnr(b, sizeof(b), tgt->snr, true);
++    lv_label_set_text(lblTgtSnr, b);
++    lv_obj_set_style_text_color(lblTgtSnr, snrColor(tgt->snr), 0);
++}
++
++// ============================================================================ SCAN (spectrum)
++void MtDarkUI::buildScan(lv_obj_t *p)
++{
++    lv_obj_t *hdr = makeCard(p, IN_W, 24);
++    lv_obj_set_style_pad_hor(hdr, 7, 0);
++    lv_obj_set_style_pad_ver(hdr, 0, 0);
++    lv_obj_set_pos(hdr, 0, 0);
++    lblNf = makeLabel(hdr, F12, col::emerald(), "863-870MHz  NF: --");
++    lv_obj_align(lblNf, LV_ALIGN_LEFT_MID, 0, 0);
++
++    lv_obj_t *bRst = makeButton(hdr, 50, 17, "RST PK", col::amber(), col::amberDim(), col::amber());
++    lv_obj_set_style_radius(bRst, 4, 0);
++    lv_obj_set_style_text_font(lv_obj_get_child(bRst, 0), F10, 0);
++    lv_obj_align(bRst, LV_ALIGN_RIGHT_MID, 0, 0);
++    focusable(bRst, TabScan);
++    lv_obj_add_event_cb(
++        bRst, [](lv_event_t *) { MtDarkUI::instance().resetPeak(); }, LV_EVENT_CLICKED, nullptr);
++
++    btnWf = makeButton(hdr, 46, 17, "WF:ON", col::cyan(), col::cyanDim(), col::cyan());
++    lv_obj_set_style_radius(btnWf, 4, 0);
++    lblWf = lv_obj_get_child(btnWf, 0);
++    lv_obj_set_style_text_font(lblWf, F10, 0);
++    lv_obj_align_to(btnWf, bRst, LV_ALIGN_OUT_LEFT_MID, -6, 0);
++    focusable(btnWf, TabScan);
++    lv_obj_add_event_cb(
++        btnWf,
++        [](lv_event_t *) {
++            MtDarkUI &ui = MtDarkUI::instance();
++            ui.waterfall = !ui.waterfall;
++            lv_label_set_text(ui.lblWf, ui.waterfall ? "WF:ON" : "WF:OFF");
++            ui.renderSpectrum();
++        },
++        LV_EVENT_CLICKED, nullptr);
++
++    canvasW = IN_W;
++    canvasH = VIEW_H - 2 * PAD - 24 - 3 - 2 - 13;
++    canvasBuf = lv_draw_buf_create(canvasW, canvasH, LV_COLOR_FORMAT_RGB565, LV_STRIDE_AUTO);
++    canvas = lv_canvas_create(p);
++    lv_obj_set_pos(canvas, 0, 27);
++    if (canvasBuf) {
++        lv_canvas_set_draw_buf(canvas, canvasBuf);
++        lv_canvas_fill_bg(canvas, col::plot(), LV_OPA_COVER);
++    }
++    lv_obj_set_style_border_width(canvas, 0, 0);
++
++    // dB grid labels (drawn over the canvas)
++    for (int db = -60; db >= -100; db -= 20) {
++        lv_obj_t *l = makeLabel(p, F10, col::muted(), std::to_string(db).c_str());
++        lv_obj_set_style_text_opa(l, LV_OPA_70, 0);
++        gridLabels.push_back(l);
++    }
++
++    banner = lv_obj_create(p);
++    lv_obj_remove_style_all(banner);
++    lv_obj_set_size(banner, IN_W - 8, 18);
++    lv_obj_set_pos(banner, 4, 31);
++    lv_obj_set_style_radius(banner, 4, 0);
++    lv_obj_set_style_bg_opa(banner, LV_OPA_COVER, 0);
++    lv_obj_set_style_bg_color(banner, col::redDim(), 0);
++    lv_obj_set_style_border_width(banner, 1, 0);
++    lv_obj_set_style_border_color(banner, col::red(), 0);
++    lv_obj_set_scrollable(banner, false);
++    lv_obj_t *bl = makeLabel(banner, F10, col::red(), LV_SYMBOL_WARNING " HIGH NOISE / SATURATION RISK");
++    lv_obj_align(bl, LV_ALIGN_LEFT_MID, 6, 0);
++    lv_obj_t *br = makeLabel(banner, F10, col::muted(), "LNA OVERLOAD");
++    lv_obj_align(br, LV_ALIGN_RIGHT_MID, -6, 0);
++    lv_obj_set_hidden(banner, true);
++
++    lblWait = makeLabel(p, F12, col::muted(), "In attesa dello sweep...");
++    lv_obj_set_width(lblWait, IN_W);
++    lv_obj_set_style_text_align(lblWait, LV_TEXT_ALIGN_CENTER, 0);
++    lv_obj_set_pos(lblWait, 0, 27 + canvasH / 2 - 8);
++
++    const int32_t fy = VIEW_H - 2 * PAD - 12;
++    lblFStart = makeLabel(p, F10, col::muted(), "863.0");
++    lv_obj_set_pos(lblFStart, 0, fy);
++    lblFMid = makeLabel(p, F10, col::emerald(), LV_SYMBOL_DOWN " CH: 869.525 MHz (LF)");
++    lv_obj_align(lblFMid, LV_ALIGN_TOP_MID, 0, fy);
++    lblFEnd = makeLabel(p, F10, col::muted(), "870.0");
++    lv_obj_align(lblFEnd, LV_ALIGN_TOP_RIGHT, 0, fy);
++}
++
++void MtDarkUI::setSpectrumBand(float startMHz, float endMHz, float active, const char *preset, float mStart, float mEnd)
++{
++    bandStart = startMHz;
++    bandEnd = endMHz;
++    activeMHz = active;
++    meshStart = mStart;
++    meshEnd = mEnd;
++    presetShort = preset ? preset : "";
++    char b[64];
++    snprintf(b, sizeof(b), "%.1f", (double)bandStart);
++    lv_label_set_text(lblFStart, b);
++    snprintf(b, sizeof(b), "%.1f", (double)bandEnd);
++    lv_label_set_text(lblFEnd, b);
++    snprintf(b, sizeof(b), LV_SYMBOL_DOWN " CH: %.3f MHz (%s)", (double)activeMHz, presetShort.c_str());
++    lv_label_set_text(lblFMid, b);
++    lv_obj_align(lblFMid, LV_ALIGN_TOP_MID, 0, VIEW_H - 2 * PAD - 12);
++}
++
++void MtDarkUI::setSpectrumWaiting(const char *msg)
++{
++    if (!lblWait)
++        return;
++    if (msg) {
++        lv_label_set_text(lblWait, msg);
++        lv_obj_set_hidden(lblWait, false);
++    } else {
++        lv_obj_set_hidden(lblWait, true);
++    }
++}
++
++void MtDarkUI::resetPeak()
++{
++    peak = live;
++    renderSpectrum();
++}
++
++void MtDarkUI::pushSpectrum(const int16_t *dbm, uint16_t n, float startMHz, float stepMHz)
++{
++    if (!n)
++        return;
++    bool reshape = live.size() != n || fabsf(startMHz - specStart) > 0.001f || fabsf(stepMHz - specStep) > 0.0001f;
++    specStart = startMHz;
++    specStep = stepMHz;
++    live.assign(dbm, dbm + n);
++    if (reshape) {
++        peak = live;
++        wf.clear();
++    } else {
++        for (size_t i = 0; i < n; i++)
++            peak[i] = std::max(peak[i], live[i]);
++    }
++    std::vector<int8_t> row(n);
++    for (size_t i = 0; i < n; i++)
++        row[i] = (int8_t)std::clamp<int>(live[i], -128, 0);
++    wf.push_front(std::move(row));
++    while ((int)wf.size() > WF_H)
++        wf.pop_back();
++
++    // true median noise floor
++    std::vector<int16_t> s = live;
++    std::nth_element(s.begin(), s.begin() + s.size() / 2, s.end());
++    int nf = s[s.size() / 2];
++    char b[48];
++    snprintf(b, sizeof(b), "%.0f-%.0fMHz  NF: %d dBm", (double)bandStart, (double)bandEnd, nf);
++    lv_label_set_text(lblNf, b);
++    bool alarm = nf > SPEC_ALERT_DB;
++    lv_obj_set_style_text_color(lblNf, alarm ? col::red() : col::emerald(), 0);
++    if (alarm)
++        lv_obj_set_hidden(banner, false);
++    else
++        lv_obj_set_hidden(banner, true);
++
++    setSpectrumWaiting(nullptr);
++    if (current == TabScan)
++        renderSpectrum();
++}
++
++// direct RGB565 pixel writer (fast, no draw pipeline involvement)
++namespace
++{
++struct Px {
++    uint8_t *data;
++    uint32_t stride;
++    int32_t w, h;
++    inline void set(int32_t x, int32_t y, uint16_t c)
++    {
++        if ((uint32_t)x < (uint32_t)w && (uint32_t)y < (uint32_t)h)
++            ((uint16_t *)(data + y * stride))[x] = c;
++    }
++    void fill(int32_t x0, int32_t y0, int32_t x1, int32_t y1, uint16_t c) // inclusive
++    {
++        x0 = std::max<int32_t>(0, x0);
++        y0 = std::max<int32_t>(0, y0);
++        x1 = std::min<int32_t>(w - 1, x1);
++        y1 = std::min<int32_t>(h - 1, y1);
++        for (int32_t y = y0; y <= y1; y++) {
++            uint16_t *row = (uint16_t *)(data + y * stride);
++            for (int32_t x = x0; x <= x1; x++)
++                row[x] = c;
++        }
++    }
++    void line(int32_t x0, int32_t y0, int32_t x1, int32_t y1, uint16_t c)
++    {
++        int32_t dx = abs(x1 - x0), sx = x0 < x1 ? 1 : -1, dy = -abs(y1 - y0), sy = y0 < y1 ? 1 : -1, err = dx + dy;
++        while (true) {
++            set(x0, y0, c);
++            if (x0 == x1 && y0 == y1)
++                break;
++            int32_t e2 = 2 * err;
++            if (e2 >= dy) {
++                err += dy;
++                x0 += sx;
++            }
++            if (e2 <= dx) {
++                err += dx;
++                y0 += sy;
++            }
++        }
++    }
++};
++
++uint16_t c16(lv_color_t c) { return lv_color_to_u16(c); }
++
++uint16_t wfColor(int db)
++{
++    // dark -> green -> cyan -> amber -> red
++    if (db > -75)
++        return c16(col::red());
++    if (db > -88)
++        return c16(col::amber());
++    if (db > -100)
++        return c16(col::cyan());
++    if (db > -106)
++        return c16(lv_color_hex(0x0E7A5A));
++    if (db > -111)
++        return c16(lv_color_hex(0x063B2B));
++    return c16(lv_color_hex(0x0A0C10));
++}
++} // namespace
++
++void MtDarkUI::renderSpectrum()
++{
++    if (!canvas || !canvasBuf)
++        return;
++    Px px{(uint8_t *)canvasBuf->data, canvasBuf->header.stride, canvasW, canvasH};
++    const int32_t wfH = waterfall ? WF_H : 0;
++    const int32_t specH = canvasH - wfH - (waterfall ? 2 : 0);
++    auto yOf = [&](int db) {
++        db = std::clamp(db, SPEC_DB_MIN, SPEC_DB_MAX);
++        return (int32_t)((SPEC_DB_MAX - db) * (specH - 1) / (SPEC_DB_MAX - SPEC_DB_MIN));
++    };
++    auto xOf = [&](float mhz) { return (int32_t)((mhz - bandStart) / (bandEnd - bandStart) * (canvasW - 1)); };
++
++    px.fill(0, 0, canvasW - 1, canvasH - 1, c16(col::plot()));
++
++    // Meshtastic band + active channel
++    px.fill(xOf(meshStart), 0, std::max(xOf(meshEnd), xOf(meshStart) + 2), specH - 1, c16(lv_color_hex(0x0B2E22)));
++
++    // grid
++    const uint16_t gridC = c16(lv_color_hex(0x151B26));
++    for (int db = -60; db >= -120; db -= 20)
++        for (int32_t x = 0; x < canvasW; x += 2)
++            px.set(x, yOf(db), gridC);
++    for (int i = 1; i < 7; i++)
++        for (int32_t y = 0; y < specH; y += 2)
++            px.set(i * canvasW / 7, y, gridC);
++    // alert threshold (dotted red)
++    const uint16_t redC = c16(lv_color_hex(0x7F1D1D));
++    for (int32_t x = 0; x < canvasW; x += 4)
++        px.set(x, yOf(SPEC_ALERT_DB), redC), px.set(x + 1, yOf(SPEC_ALERT_DB), redC);
++
++    // grid label positions follow the canvas mapping
++    int gi = 0;
++    for (int db = -60; db >= -100 && gi < (int)gridLabels.size(); db -= 20, gi++)
++        lv_obj_set_pos(gridLabels[gi], 3, 27 + yOf(db) - 11);
++
++    const size_t n = live.size();
++    if (n) {
++        // bars
++        for (size_t i = 0; i < n; i++) {
++            float f0 = specStart + specStep * (float)i;
++            int32_t xa = xOf(f0 - specStep / 2) + 1, xb = xOf(f0 + specStep / 2) - 1;
++            if (xb < xa)
++                xb = xa;
++            int db = live[i];
++            uint16_t c = db > -85 ? c16(col::red()) : (db > -105 ? c16(col::cyan()) : c16(col::emerald()));
++            px.fill(xa, yOf(db), xb, specH - 1, c);
++        }
++        // peak hold polyline
++        const uint16_t amb = c16(col::amber());
++        int32_t lx = -1, ly = 0;
++        for (size_t i = 0; i < n && i < peak.size(); i++) {
++            int32_t x = xOf(specStart + specStep * (float)i), y = yOf(peak[i]);
++            if (lx >= 0) {
++                px.line(lx, ly, x, y, amb);
++                px.line(lx, ly - 1, x, y - 1, amb);
++            }
++            lx = x;
++            ly = y;
++        }
++    }
++
++    // active channel marker on top
++    const int32_t ax = xOf(activeMHz);
++    px.fill(ax, 0, ax, specH - 1, c16(col::emerald()));
++
++    // waterfall
++    if (waterfall) {
++        const int32_t y0 = specH + 2;
++        px.fill(0, specH, canvasW - 1, specH + 1, c16(col::border()));
++        for (int32_t r = 0; r < wfH; r++) {
++            if (r >= (int32_t)wf.size()) {
++                px.fill(0, y0 + r, canvasW - 1, y0 + r, c16(col::bg()));
++                continue;
++            }
++            const auto &row = wf[r];
++            for (size_t i = 0; i < row.size(); i++) {
++                float f0 = specStart + specStep * (float)i;
++                int32_t xa = xOf(f0 - specStep / 2), xb = xOf(f0 + specStep / 2);
++                px.fill(xa, y0 + r, xb, y0 + r, wfColor(row[i]));
++            }
++        }
++    }
++    lv_obj_invalidate(canvas);
++}
++
++// ============================================================================ SETUP
++void MtDarkUI::buildSetup(lv_obj_t *p)
++{
++    const int32_t gap = 5, cw = (IN_W - gap) / 2, ch = 50;
++    struct CardDef {
++        const char *title;
++        lv_obj_t **val;
++        lv_obj_t **sub;
++        lv_color_t color;
++    } defs[4] = {{"RUOLO MESH", &lblRole, &lblRoleSub, col::emerald()},
++                 {"MODEM LORA", &lblPreset, &lblPresetSub, col::cyan()},
++                 {"POTENZA RF", &lblPower, &lblPowerSub, col::amber()},
++                 {"AVVISI AUDIO", &lblAudio, nullptr, col::text()}};
++    for (int i = 0; i < 4; i++) {
++        lv_obj_t *c = lv_button_create(p);
++        lv_obj_remove_style_all(c);
++        lv_obj_add_style(c, &stCard, 0);
++        lv_obj_set_style_bg_color(c, col::cardActive(), LV_STATE_PRESSED);
++        lv_obj_set_style_pad_ver(c, 4, 0);
++        lv_obj_set_style_pad_hor(c, 8, 0);
++        lv_obj_set_size(c, cw, ch);
++        lv_obj_set_pos(c, (i % 2) * (cw + gap), (i / 2) * (ch + gap));
++        lv_obj_set_scrollable(c, false);
++        focusable(c, TabSetup);
++        lv_obj_t *t = makeLabel(c, F10, col::muted(), defs[i].title);
++        lv_obj_align(t, LV_ALIGN_TOP_LEFT, 0, 0);
++        *defs[i].val = makeLabel(c, F14, defs[i].color, "--");
++        lv_obj_align(*defs[i].val, LV_ALIGN_LEFT_MID, 0, 2);
++        lv_obj_t *s = makeLabel(c, F10, col::muted(), "");
++        lv_obj_align(s, LV_ALIGN_BOTTOM_LEFT, 0, 0);
++        if (defs[i].sub)
++            *defs[i].sub = s;
++        else
++            lv_label_set_text(s, "Speaker I2S");
++        lv_obj_set_user_data(c, (void *)(uintptr_t)i);
++        lv_obj_add_event_cb(
++            c,
++            [](lv_event_t *e) {
++                MtDarkUI &ui = MtDarkUI::instance();
++                int which = (int)(uintptr_t)lv_obj_get_user_data(lv_event_get_target_obj(e));
++                if (which == 0 && !ui.roleOpts.empty())
++                    ui.rolePend = (ui.rolePend + 1) % (int)ui.roleOpts.size();
++                else if (which == 1 && !ui.presetOpts.empty())
++                    ui.presetPend = (ui.presetPend + 1) % (int)ui.presetOpts.size();
++                else if (which == 2 && !ui.powerOpts.empty()) {
++                    auto it = std::find(ui.powerOpts.begin(), ui.powerOpts.end(), ui.powerPend);
++                    size_t k = it == ui.powerOpts.end() ? 0 : (size_t)(it - ui.powerOpts.begin()) + 1;
++                    ui.powerPend = ui.powerOpts[k % ui.powerOpts.size()];
++                } else if (which == 3) {
++                    ui.alertsOn = !ui.alertsOn;
++                    if (ui.cb.alerts)
++                        ui.cb.alerts(ui.alertsOn);
++                }
++                ui.refreshSetupCards();
++            },
++            LV_EVENT_CLICKED, nullptr);
++    }
++
++    // backlight
++    const int32_t by = 2 * (ch + gap);
++    lv_obj_t *bl = makeCard(p, IN_W, 30);
++    lv_obj_set_style_pad_ver(bl, 0, 0);
++    lv_obj_set_style_pad_hor(bl, 10, 0);
++    lv_obj_set_pos(bl, 0, by);
++    lv_obj_t *blT = makeLabel(bl, F10, col::muted(), "BACKLIGHT");
++    lv_obj_align(blT, LV_ALIGN_LEFT_MID, 0, 0);
++    slider = lv_slider_create(bl);
++    lv_obj_set_size(slider, IN_W - 20 - 64 - 40, 6);
++    lv_obj_align(slider, LV_ALIGN_LEFT_MID, 64, 0);
++    lv_slider_set_range(slider, 5, 100);
++    lv_slider_set_value(slider, 80, LV_ANIM_OFF);
++    lv_obj_set_style_bg_color(slider, lv_color_hex(0xCBD5E1), LV_PART_MAIN);
++    lv_obj_set_style_bg_opa(slider, LV_OPA_COVER, LV_PART_MAIN);
++    lv_obj_set_style_bg_color(slider, col::emerald(), LV_PART_INDICATOR);
++    lv_obj_set_style_bg_color(slider, lv_color_hex(0xE2E8F0), LV_PART_KNOB);
++    lv_obj_set_style_border_color(slider, lv_color_hex(0x334155), LV_PART_KNOB);
++    lv_obj_set_style_border_width(slider, 2, LV_PART_KNOB);
++    lv_obj_set_style_pad_all(slider, 6, LV_PART_KNOB);
++    lv_obj_set_style_outline_width(slider, 0, LV_STATE_FOCUS_KEY);
++    lv_obj_set_style_border_color(slider, col::emerald(), (lv_style_selector_t)LV_PART_KNOB | LV_STATE_FOCUS_KEY);
++    focusable(slider, TabSetup);
++    lblBright = makeLabel(bl, F12, col::emerald(), "80%");
++    lv_obj_align(lblBright, LV_ALIGN_RIGHT_MID, 0, 0);
++    lv_obj_add_event_cb(
++        slider,
++        [](lv_event_t *e) {
++            MtDarkUI &ui = MtDarkUI::instance();
++            int v = lv_slider_get_value(lv_event_get_target_obj(e));
++            lv_label_set_text_fmt(ui.lblBright, "%d%%", v);
++            if (ui.cb.brightness)
++                ui.cb.brightness((uint8_t)v);
++        },
++        LV_EVENT_VALUE_CHANGED, nullptr);
++
++    // save / cancel radio changes
++    const int32_t sy = by + 30 + gap, sh = VIEW_H - 2 * PAD - sy;
++    btnSave = makeButton(p, cw, sh, LV_SYMBOL_SAVE "  SALVA MODIFICHE", col::emerald(), col::emeraldDim(), col::emerald());
++    lv_obj_set_style_text_font(lv_obj_get_child(btnSave, 0), F10, 0);
++    lv_obj_set_pos(btnSave, 0, sy);
++    focusable(btnSave, TabSetup);
++    lv_obj_add_event_cb(
++        btnSave,
++        [](lv_event_t *) {
++            MtDarkUI &ui = MtDarkUI::instance();
++            if (ui.cb.saveRadioSetup)
++                ui.cb.saveRadioSetup(ui.rolePend, ui.presetPend, ui.powerPend);
++            ui.roleCur = ui.rolePend;
++            ui.presetCur = ui.presetPend;
++            ui.powerCur = ui.powerPend;
++            ui.refreshSetupCards();
++        },
++        LV_EVENT_CLICKED, nullptr);
++    btnCancel = makeButton(p, cw, sh, "ANNULLA", col::muted(), col::card(), col::border());
++    lv_obj_set_style_text_font(lv_obj_get_child(btnCancel, 0), F10, 0);
++    lv_obj_set_pos(btnCancel, cw + gap, sy);
++    focusable(btnCancel, TabSetup);
++    lv_obj_add_event_cb(
++        btnCancel,
++        [](lv_event_t *) {
++            MtDarkUI &ui = MtDarkUI::instance();
++            ui.rolePend = ui.roleCur;
++            ui.presetPend = ui.presetCur;
++            ui.powerPend = ui.powerCur;
++            ui.refreshSetupCards();
++        },
++        LV_EVENT_CLICKED, nullptr);
++    refreshSetupCards();
++}
++
++void MtDarkUI::setSetupOptions(const std::vector<std::string> &roles, const std::vector<std::string> &presets,
++                               const std::vector<int> &powers)
++{
++    roleOpts = roles;
++    presetOpts = presets;
++    powerOpts = powers;
++    refreshSetupCards();
++}
++
++void MtDarkUI::setSetupCurrent(int roleIdx, int presetIdx, int powerDbm, const char *detail)
++{
++    roleCur = rolePend = roleIdx;
++    presetCur = presetPend = presetIdx;
++    powerCur = powerPend = powerDbm;
++    presetDetail = detail ? detail : "";
++    refreshSetupCards();
++}
++
++void MtDarkUI::setBrightness(uint8_t percent)
++{
++    if (!slider)
++        return;
++    lv_slider_set_value(slider, percent, LV_ANIM_OFF);
++    lv_label_set_text_fmt(lblBright, "%d%%", percent);
++}
++
++void MtDarkUI::setAlerts(bool enabled)
++{
++    alertsOn = enabled;
++    refreshSetupCards();
++}
++
++void MtDarkUI::refreshSetupCards()
++{
++    if (!lblRole)
++        return;
++    const bool pendRole = rolePend != roleCur, pendPreset = presetPend != presetCur, pendPower = powerPend != powerCur;
++    auto opt = [](const std::vector<std::string> &v, int i) {
++        return (i >= 0 && i < (int)v.size()) ? v[i].c_str() : "--";
++    };
++    lv_label_set_text(lblRole, opt(roleOpts, rolePend));
++    lv_obj_set_style_text_color(lblRole, pendRole ? col::amber() : col::emerald(), 0);
++    lv_label_set_text(lblRoleSub, pendRole ? "Modificato: premi SALVA" : "Premi per cambiare");
++
++    lv_label_set_text(lblPreset, opt(presetOpts, presetPend));
++    lv_obj_set_style_text_color(lblPreset, pendPreset ? col::amber() : col::cyan(), 0);
++    lv_label_set_text(lblPresetSub, pendPreset ? "Modificato: premi SALVA" : presetDetail.c_str());
++
++    char b[32];
++    snprintf(b, sizeof(b), "%d dBm (%.0fmW)", powerPend, pow(10.0, powerPend / 10.0));
++    lv_label_set_text(lblPower, b);
++    lv_obj_set_style_text_color(lblPower, pendPower ? col::red() : col::amber(), 0);
++    lv_label_set_text(lblPowerSub, pendPower ? "Modificato: premi SALVA" : "Banda EU 868MHz");
++
++    lv_label_set_text(lblAudio, alertsOn ? "ATTIVI" : "DISATTIVI");
++    lv_obj_set_style_text_color(lblAudio, alertsOn ? col::text() : col::muted(), 0);
++
++    const bool pending = pendRole || pendPreset || pendPower;
++    if (pending) {
++        lv_obj_remove_state(btnSave, LV_STATE_DISABLED);
++        lv_obj_set_style_opa(btnSave, LV_OPA_COVER, 0);
++    } else {
++        lv_obj_add_state(btnSave, LV_STATE_DISABLED);
++        lv_obj_set_style_opa(btnSave, LV_OPA_40, 0);
++    }
++    lv_obj_set_style_opa(btnCancel, pending ? LV_OPA_COVER : LV_OPA_40, 0);
++}
++
++// ============================================================================ tick
++void MtDarkUI::tick(uint32_t nowMs, uint32_t epochNow)
++{
++    now = nowMs;
++    epoch = epochNow;
++    if (flashState != RadioState::Idle && (int32_t)(flashUntil - now) <= 0) {
++        flashState = RadioState::Idle;
++        refreshPill();
++    }
++    // throttle the expensive list rebuild: only when visible, at most every 2 s
++    if (nodesDirty && (int32_t)(now - nodesRefreshedAt) > 2000) {
++        if (current == TabNodes)
++            refreshNodesList();
++        else {
++            updateHomeNodes();
++            if (current == TabRadar)
++                refreshRadar();
++            nodesRefreshedAt = now;
++            // keep dirty so the list is rebuilt when opened
++        }
++    }
++    // home "x min ago"
++    static uint32_t lastMeta = 0;
++    if (lblLastMeta && lastMsgEpoch && now - lastMeta > 5000) {
++        lastMeta = now;
++        char ago[12];
++        fmtAgo(ago, sizeof(ago), epoch, lastMsgEpoch);
++        lv_label_set_text_fmt(lblLastMeta, "%s fa", ago);
++        if (!strcmp(ago, "ora"))
++            lv_label_set_text(lblLastMeta, "adesso");
++    }
++}
++
++} // namespace mtdark
+diff --git a/source/graphics/common/ViewFactory.cpp b/source/graphics/common/ViewFactory.cpp
+index 6a2389a..7b395e9 100644
+--- a/source/graphics/common/ViewFactory.cpp
++++ b/source/graphics/common/ViewFactory.cpp
+@@ -14,6 +14,9 @@
+ #if defined(VIEW_480x222) || defined(ARCH_PORTDUINO)
+ #include "graphics/view/TFT/TFTView_480x222.h"
+ #endif
++#if defined(MTDARK_VIEW)
++#include "graphics/view/TFT/TFTView_MTDark.h"
++#endif
+ #include "util/ILog.h"
+ #include <assert.h>
+ 
+@@ -26,7 +29,9 @@ ViewFactory::ViewFactory(void) {}
+  */
+ DeviceGUI *ViewFactory::create(void)
+ {
+-#if defined(VIEW_128x64)
++#if defined(MTDARK_VIEW)
++    return TFTView_MTDark::instance();
++#elif defined(VIEW_128x64)
+     return OLEDView_128x64::instance();
+ #elif defined(VIEW_160x80)
+     return TFTView_160x80::instance();
+@@ -50,6 +55,9 @@ DeviceGUI *ViewFactory::create(void)
+  */
+ DeviceGUI *ViewFactory::create(const DisplayDriverConfig &cfg)
+ {
++#if defined(MTDARK_VIEW)
++    return TFTView_MTDark::instance(cfg);
++#endif
+ #if defined(VIEW_128x64)
+     if (cfg.width() == 128 && cfg.height() == 64) {
+         return OLEDView_128x64::instance(cfg);
+-- 
+2.43.0
+

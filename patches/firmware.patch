@@ -1,0 +1,236 @@
+From 7f41ccd2f640d0bec1ea3ba51064de2edb9b2f83 Mon Sep 17 00:00:00 2001
+From: IU8UUT <iu8uut@localhost>
+Date: Fri, 4 Dec 2026 12:00:43 +0100
+Subject: [PATCH] T-Deck: TDeck Dark UI support (spectrum sweep + bridge
+ thread)
+
+- RadioLibInterface/SX126xInterface: spectrumSweep() - RSSI sweep under RadioSequence,
+  skipped while TX is queued/in flight or a frame is arriving, full reconfigure() after
+- MtDarkBridgeThread: services spectrum and send-position requests of the view
+- tftSetup: start the bridge thread when MTDARK_VIEW is set
+- new env t-deck-mtdark (uses local ../device-ui)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_012BVFGHThybTJMx6QhCUUmD
+---
+ src/graphics/tftSetup.cpp              |  8 +++++
+ src/mesh/RadioLibInterface.h           | 13 ++++++++
+ src/mesh/SX126xInterface.cpp           | 32 +++++++++++++++++++
+ src/mesh/SX126xInterface.h             |  3 ++
+ src/modules/MtDarkBridgeThread.cpp     | 44 ++++++++++++++++++++++++++
+ src/modules/MtDarkBridgeThread.h       | 21 ++++++++++++
+ variants/esp32s3/t-deck/platformio.ini | 15 +++++++++
+ 7 files changed, 136 insertions(+)
+ create mode 100644 src/modules/MtDarkBridgeThread.cpp
+ create mode 100644 src/modules/MtDarkBridgeThread.h
+
+diff --git a/src/graphics/tftSetup.cpp b/src/graphics/tftSetup.cpp
+index a4b7c3f..21547a7 100644
+--- a/src/graphics/tftSetup.cpp
++++ b/src/graphics/tftSetup.cpp
+@@ -7,6 +7,9 @@
+ #include "comms/PacketClient.h"
+ #include "comms/PacketServer.h"
+ #include "graphics/DeviceScreen.h"
++#ifdef MTDARK_VIEW
++#include "modules/MtDarkBridgeThread.h"
++#endif
+ #include "graphics/driver/DisplayDriverConfig.h"
+ #if HAS_MUI_MIRROR
+ #include "NodeDB.h"
+@@ -497,6 +500,11 @@ void tftSetup(void)
+ #endif
+ 
+     if (deviceScreen) {
++#ifdef MTDARK_VIEW
++        // services spectrum sweeps / position requests of the TDeck Dark UI view in the radio context
++        if (!mtDarkBridgeThread)
++            mtDarkBridgeThread = new MtDarkBridgeThread();
++#endif
+ #if HAS_MUI_MIRROR
+         // LVGL is up and the UI task has not started, which DisplayMirror::start needs
+         DisplayMirror::start(deviceScreen->getDisplayDriver());
+diff --git a/src/mesh/RadioLibInterface.h b/src/mesh/RadioLibInterface.h
+index 127a9a4..27b68c8 100644
+--- a/src/mesh/RadioLibInterface.h
++++ b/src/mesh/RadioLibInterface.h
+@@ -388,6 +388,19 @@ class RadioLibInterface : public RadioInterface, protected concurrency::Notified
+      */
+     virtual bool isSending();
+ 
++    /**
++     * TDeck Dark UI spectrum view: sample the instantaneous RSSI at `points` frequencies
++     * (startMHz + i * stepMHz), then restore the normal modem configuration and RX.
++     *
++     * Radio/main thread only. Returns false WITHOUT touching the chip when the radio is busy
++     * (packet queued or in flight, or a frame is being received). While a sweep runs the node
++     * is deaf for about points * (dwellUs + ~0.3 ms). Default: not supported.
++     */
++    virtual bool spectrumSweep(float startMHz, float stepMHz, uint16_t points, int16_t *outDbm, uint32_t dwellUs)
++    {
++        return false;
++    }
++
+     /** Attempt to cancel a previously sent packet.  Returns true if a packet was found we could cancel */
+     virtual bool cancelSending(NodeNum from, PacketId id) override;
+ 
+diff --git a/src/mesh/SX126xInterface.cpp b/src/mesh/SX126xInterface.cpp
+index d4d5b89..c487e47 100644
+--- a/src/mesh/SX126xInterface.cpp
++++ b/src/mesh/SX126xInterface.cpp
+@@ -380,6 +380,38 @@ bool SX126xInterface::reconfigure()
+     return true;
+ }
+ 
++bool SX126xInterface::spectrumSweep(float startMHz, float stepMHz, uint16_t points, int16_t *outDbm, uint32_t dwellUs)
++{
++    if (!outDbm || points == 0 || disabled)
++        return false;
++    // never delay or clobber mesh traffic: skip this sweep, the caller retries shortly
++    // canSleep(false) == "TX queue empty" (txQueue itself is private to RadioLibInterface)
++    if (isSending() || !canSleep(false) || isActivelyReceiving())
++        return false;
++
++    bool ok = true;
++    {
++        // the readout task must not run between these calls (see RadioSequence)
++        RadioSequence seq(this);
++        disableInterrupt(); // no MCU ISR while we retune; reconfigure() re-arms it
++        for (uint16_t i = 0; i < points; i++) {
++            const float f = startMHz + stepMHz * (float)i;
++            // SetRfFrequency is accepted in STDBY; within 863-870 MHz RadioLib does not recalibrate the image
++            if (trySetStandby() != RADIOLIB_ERR_NONE || lora.setFrequency(f) != RADIOLIB_ERR_NONE ||
++                lora.startReceive() != RADIOLIB_ERR_NONE) {
++                ok = false;
++                break;
++            }
++            delayMicroseconds(dwellUs); // let the RSSI integrator settle on the new channel
++            outDbm[i] = (int16_t)lroundf(lora.getRSSI(false));
++        }
++    }
++    // back to the mesh: frequency, modem params, RX arm and ISR, exactly as after a config change
++    if (!reconfigure())
++        ok = false;
++    return ok;
++}
++
+ int16_t SX126xInterface::getCurrentRSSI()
+ {
+     float rssi = lora.getRSSI(false);
+diff --git a/src/mesh/SX126xInterface.h b/src/mesh/SX126xInterface.h
+index a1ebb76..9dc6d92 100644
+--- a/src/mesh/SX126xInterface.h
++++ b/src/mesh/SX126xInterface.h
+@@ -35,6 +35,9 @@ class SX126xInterface : public RadioLibInterface
+ 
+     bool resetAGC() override;
+ 
++    /// RSSI sweep for the TDeck Dark UI spectrum view, see RadioLibInterface::spectrumSweep()
++    bool spectrumSweep(float startMHz, float stepMHz, uint16_t points, int16_t *outDbm, uint32_t dwellUs) override;
++
+     void setTCXOVoltage(float voltage) { tcxoVoltage = voltage; }
+     float getTCXOVoltage() const { return tcxoVoltage; }
+ 
+diff --git a/src/modules/MtDarkBridgeThread.cpp b/src/modules/MtDarkBridgeThread.cpp
+new file mode 100644
+index 0000000..21f747e
+--- /dev/null
++++ b/src/modules/MtDarkBridgeThread.cpp
+@@ -0,0 +1,44 @@
++#include "configuration.h"
++
++#if HAS_TFT && defined(MTDARK_VIEW)
++
++#include "MtDarkBridgeThread.h"
++#include "MeshService.h"
++#include "MeshTypes.h"
++#include "RadioLibInterface.h"
++#include "util/MtDarkBridge.h" // device-ui
++
++MtDarkBridgeThread *mtDarkBridgeThread = nullptr;
++
++MtDarkBridgeThread::MtDarkBridgeThread() : concurrency::OSThread("MtDarkBridge", 250) {}
++
++int32_t MtDarkBridgeThread::runOnce()
++{
++    mtdark::Bridge &bridge = mtdark::Bridge::instance();
++    bridge.markAttached();
++
++    // HOME -> "INVIA POSIZIONE": same path as the firmware's own menu (real position, precision rules applied)
++    if (bridge.takePositionRequest() && service) {
++        const auto result = service->trySendPosition(NODENUM_BROADCAST, true);
++        LOG_INFO("MTDark: send position requested, result %d", (int)result);
++    }
++
++    mtdark::SpectrumParams p;
++    if (!bridge.spectrumWanted(p))
++        return 200; // idle: just poll the mailbox
++
++    RadioLibInterface *radio = RadioLibInterface::instance;
++    if (!radio)
++        return 1000;
++
++    static int16_t samples[mtdark::kMaxSpectrumPoints];
++    const uint16_t n = p.points > mtdark::kMaxSpectrumPoints ? mtdark::kMaxSpectrumPoints : p.points;
++    if (radio->spectrumSweep(p.startMHz, p.stepMHz, n, samples, p.dwellUs)) {
++        bridge.publishSpectrum(samples, n, p);
++        return p.periodMs; // give the mesh the radio back between sweeps
++    }
++    bridge.noteSkippedSweep(); // radio busy with real traffic: try again soon
++    return 120;
++}
++
++#endif
+diff --git a/src/modules/MtDarkBridgeThread.h b/src/modules/MtDarkBridgeThread.h
+new file mode 100644
+index 0000000..a3d9e4a
+--- /dev/null
++++ b/src/modules/MtDarkBridgeThread.h
+@@ -0,0 +1,21 @@
++#pragma once
++
++#include "concurrency/OSThread.h"
++
++/**
++ * Firmware half of the TDeck Dark UI bridge (see device-ui include/util/MtDarkBridge.h).
++ *
++ * Runs on the main cooperative thread - the same context as the radio driver - and services
++ * the requests the view posts: RSSI spectrum sweeps while the SCAN tab is open, and
++ * "send my position" from the HOME tab. The view itself never touches radio or mesh service.
++ */
++class MtDarkBridgeThread : public concurrency::OSThread
++{
++  public:
++    MtDarkBridgeThread();
++
++  protected:
++    int32_t runOnce() override;
++};
++
++extern MtDarkBridgeThread *mtDarkBridgeThread;
+diff --git a/variants/esp32s3/t-deck/platformio.ini b/variants/esp32s3/t-deck/platformio.ini
+index 2c1a2c4..73d774d 100644
+--- a/variants/esp32s3/t-deck/platformio.ini
++++ b/variants/esp32s3/t-deck/platformio.ini
+@@ -97,3 +97,18 @@ lib_deps =
+ custom_sdkconfig =
+   ${esp32s3_base.custom_sdkconfig}
+   ${device-ui_base.custom_sdkconfig}
++
++; ---------------------------------------------------------------------------
++; TDeck Dark UI (IU8UUT) - same as t-deck-tft, different view + spectrum bridge
++; Build:  pio run -e t-deck-mtdark      Flash: pio run -e t-deck-mtdark -t upload
++; ---------------------------------------------------------------------------
++[env:t-deck-mtdark]
++extends = env:t-deck-tft
++build_flags =
++  ${env:t-deck-tft.build_flags}
++  -D MTDARK_VIEW
++; use the local device-ui fork (branch "mtdark") placed next to this firmware folder:
++;   ...\meshtastic\firmware   and   ...\meshtastic\device-ui
++lib_deps =
++  ${env:t-deck.lib_deps}
++  symlink://../device-ui
+-- 
+2.43.0
+

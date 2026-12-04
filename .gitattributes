@@ -1,0 +1,4 @@
+# Keep patches byte-exact on Windows (git am fails on CRLF-converted patches)
+*.patch -text
+* text=auto eol=lf
+*.png binary
