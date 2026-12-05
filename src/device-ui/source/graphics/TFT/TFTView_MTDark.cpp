@@ -10,6 +10,10 @@
 #include "util/MtDarkBridge.h"
 
 #include <Arduino.h>
+#if defined(ARCH_ESP32)
+#include <esp_sleep.h>
+#include <esp_system.h>
+#endif
 #include <cstdio>
 #include <cstring>
 #include <ctime>
@@ -106,6 +110,11 @@ const char *cryptoName(const meshtastic_Channel &ch)
     }
 }
 
+void rebootNotice()
+{
+    MtDarkUI::instance().showMessage("Impostazione inviata", "Il nodo la applica e, se serve, si riavvia da solo.");
+}
+
 uint32_t epochNow()
 {
     time_t t;
@@ -189,15 +198,115 @@ void TFTView_MTDark::createUI(void)
         uiConfig.alert_enabled = on;
         uiConfigDirtyAt = millis() | 1;
     };
-    cb.saveRadioSetup = [this](int r, int p, int pw) { saveRadioSetup(r, p, pw); };
+    // ---- settings: same admin commands as the official MUI (TFTView_320x240)
+    cb.setNames = [this](const char *shortName, const char *longName) {
+        if (!haveOwnUser)
+            return;
+        meshtastic_User user = ownUser; // keeps is_licensed, public key, ...
+        snprintf(user.short_name, sizeof(user.short_name), "%s", shortName);
+        snprintf(user.long_name, sizeof(user.long_name), "%s", longName);
+        if (controller->sendConfig(user, ownNode)) {
+            ownUser = user;
+            nodeViews[ownNode].shortName = user.short_name;
+            nodeViews[ownNode].longName = user.long_name;
+            pushNode(ownNode);
+            pushSettings();
+        }
+    };
+    cb.setRole = [this](int i) {
+        if (!haveDeviceCfg || i < 0 || i >= (int)std::size(kRoles))
+            return;
+        deviceCfg.role = kRoles[i];
+        controller->sendConfig(meshtastic_Config_DeviceConfig{deviceCfg}, ownNode);
+        rebootNotice();
+    };
+    cb.setRegion = [this](int i) {
+        if (!haveLoraCfg || i < 0 || i >= (int)regionValues.size())
+            return;
+        loraCfg.region = (meshtastic_Config_LoRaConfig_RegionCode)regionValues[i];
+        controller->sendConfig(meshtastic_Config_LoRaConfig{loraCfg}, ownNode);
+        rebootNotice();
+    };
+    cb.setPreset = [this](int i) {
+        if (!haveLoraCfg || i < 0 || i >= (int)std::size(kPresets))
+            return;
+        loraCfg.use_preset = true;
+        loraCfg.modem_preset = kPresets[i];
+        controller->sendConfig(meshtastic_Config_LoRaConfig{loraCfg}, ownNode);
+        rebootNotice();
+    };
+    cb.setPower = [this](int dbm) {
+        if (!haveLoraCfg)
+            return;
+        loraCfg.tx_power = (int8_t)dbm;
+        controller->sendConfig(meshtastic_Config_LoRaConfig{loraCfg}, ownNode);
+        rebootNotice();
+    };
+    cb.setBluetooth = [this](bool on) {
+        if (!haveBluetoothCfg)
+            return;
+        bluetoothCfg.enabled = on;
+        controller->sendConfig(meshtastic_Config_BluetoothConfig{bluetoothCfg}, ownNode);
+        rebootNotice();
+    };
+    cb.setWifi = [this](bool on) {
+        if (!haveNetworkCfg)
+            return;
+        networkCfg.wifi_enabled = on;
+        controller->sendConfig(meshtastic_Config_NetworkConfig{networkCfg}, ownNode);
+        rebootNotice();
+    };
+    cb.setWifiNetwork = [this](const char *ssid, const char *psk) {
+        if (!haveNetworkCfg)
+            return;
+        snprintf(networkCfg.wifi_ssid, sizeof(networkCfg.wifi_ssid), "%s", ssid);
+        snprintf(networkCfg.wifi_psk, sizeof(networkCfg.wifi_psk), "%s", psk);
+        networkCfg.wifi_enabled = true;
+        controller->sendConfig(meshtastic_Config_NetworkConfig{networkCfg}, ownNode);
+        rebootNotice();
+    };
+    cb.setGpsEnabled = [this](bool on) {
+        if (!havePositionCfg)
+            return;
+        positionCfg.gps_mode =
+            on ? meshtastic_Config_PositionConfig_GpsMode_ENABLED : meshtastic_Config_PositionConfig_GpsMode_DISABLED;
+        controller->sendConfig(meshtastic_Config_PositionConfig{positionCfg}, ownNode);
+        rebootNotice();
+    };
+    cb.setScreenTimeout = [this](int seconds) {
+        uiConfig.screen_timeout = (uint32_t)seconds;
+        displaydriver->setScreenTimeout((uint32_t)seconds);
+        uiConfigDirtyAt = millis() | 1;
+    };
+    cb.reboot = [this]() { rebootNow(); };
+    cb.shutdown = [this]() { shutdownNow(); };
+    cb.rebootStandardUi = [this]() {
+        // exactly what the official MUI does: BaseUI ("DEFAULT" display mode) + Bluetooth on, then reboot
+        displayCfg.displaymode = meshtastic_Config_DisplayConfig_DisplayMode_DEFAULT;
+        bluetoothCfg.enabled = true;
+        controller->sendConfig(meshtastic_Config_DisplayConfig{displayCfg}, ownNode);
+        controller->sendConfig(meshtastic_Config_BluetoothConfig{bluetoothCfg}, ownNode);
+        rebootNow();
+    };
 
     MtDarkUI &ui = MtDarkUI::instance();
     ui.create(nullptr, cb);
 
-    std::vector<std::string> roles(std::begin(kRoleNames), std::end(kRoleNames));
-    std::vector<std::string> presets(std::begin(kPresetNames), std::end(kPresetNames));
-    std::vector<int> powers(std::begin(kPowers), std::end(kPowers));
-    ui.setSetupOptions(roles, presets, powers);
+    mtdark::SettingsOptions opts;
+    opts.roles.assign(std::begin(kRoleNames), std::end(kRoleNames));
+    opts.presets.assign(std::begin(kPresetNames), std::end(kPresetNames));
+    opts.powersDbm.assign(std::begin(kPowers), std::end(kPowers));
+    opts.timeouts = {0, 15, 30, 60, 120, 300, 600};
+    regionValues.clear();
+    for (int r = (int)_meshtastic_Config_LoRaConfig_RegionCode_MIN + 1; r <= (int)_meshtastic_Config_LoRaConfig_RegionCode_MAX;
+         r++) {
+        const char *name = LoRaPresets::loRaRegionToString((meshtastic_Config_LoRaConfig_RegionCode)r);
+        if (!name || !*name || !strcmp(name, "UNSET") || !strcmp(name, "Unset"))
+            continue;
+        regionValues.push_back(r);
+        opts.regions.push_back(name);
+    }
+    ui.setSettingsOptions(opts);
     ui.setSpectrumWaiting("In attesa dello sweep...");
     uiCreated = true;
 }
@@ -322,44 +431,138 @@ void TFTView_MTDark::refreshRadioLabels(void)
     }
     ui.setSpectrumBand(bandStart, bandEnd, freq, ps, meshStart, meshEnd);
 
-    // setup tab
-    int roleIdx = 0, presetIdx = 0;
-    for (size_t i = 0; i < std::size(kRoles); i++)
-        if (haveDeviceCfg && kRoles[i] == deviceCfg.role)
-            roleIdx = (int)i;
-    for (size_t i = 0; i < std::size(kPresets); i++)
-        if (kPresets[i] == loraCfg.modem_preset)
-            presetIdx = (int)i;
-    int power = loraCfg.tx_power <= 0 || loraCfg.tx_power > kMaxPower ? kMaxPower : loraCfg.tx_power;
-    char detail[40];
-    snprintf(detail, sizeof(detail), "SF%d • BW%s", presetSf(loraCfg.modem_preset),
-             LoRaPresets::getBandwidthString(loraCfg.modem_preset));
-    ui.setSetupCurrent(roleIdx, presetIdx, power, loraCfg.use_preset ? detail : "parametri custom");
+    pushSettings();
 }
 
-void TFTView_MTDark::saveRadioSetup(int roleIdx, int presetIdx, int powerDbm)
+void TFTView_MTDark::pushSettings(void)
 {
-    if (haveDeviceCfg && roleIdx >= 0 && roleIdx < (int)std::size(kRoles) && deviceCfg.role != kRoles[roleIdx]) {
-        meshtastic_Config_DeviceConfig dev = deviceCfg;
-        dev.role = kRoles[roleIdx];
-        deviceCfg = dev;
-        controller->sendConfig(std::move(dev));
-        ILOG_INFO("MTDark: role -> %s", kRoleNames[roleIdx]);
+    if (!uiCreated)
+        return;
+    mtdark::SettingsView v;
+    if (haveOwnUser) {
+        v.longName = ownUser.long_name;
+        v.shortName = ownUser.short_name;
     }
-    if (haveLoraCfg && presetIdx >= 0 && presetIdx < (int)std::size(kPresets)) {
-        bool changed = (loraCfg.modem_preset != kPresets[presetIdx]) || !loraCfg.use_preset ||
-                       (powerDbm != (loraCfg.tx_power <= 0 ? kMaxPower : loraCfg.tx_power));
-        if (changed) {
-            meshtastic_Config_LoRaConfig lora = loraCfg;
-            lora.use_preset = true;
-            lora.modem_preset = kPresets[presetIdx];
-            lora.tx_power = (int8_t)powerDbm;
-            loraCfg = lora;
-            controller->sendConfig(std::move(lora));
-            ILOG_INFO("MTDark: preset -> %s, power %d dBm", kPresetNames[presetIdx], powerDbm);
+    if (haveDeviceCfg) {
+        v.roleName = roleName(deviceCfg.role);
+        for (size_t i = 0; i < std::size(kRoles); i++)
+            if (kRoles[i] == deviceCfg.role)
+                v.roleIdx = (int)i;
+    }
+    if (haveLoraCfg) {
+        v.regionName = LoRaPresets::loRaRegionToString(loraCfg.region);
+        for (size_t i = 0; i < regionValues.size(); i++)
+            if (regionValues[i] == (int)loraCfg.region)
+                v.regionIdx = (int)i;
+        if (loraCfg.use_preset) {
+            for (size_t i = 0; i < std::size(kPresets); i++)
+                if (kPresets[i] == loraCfg.modem_preset)
+                    v.presetIdx = (int)i;
+            v.presetName = LoRaPresets::modemPresetToString(loraCfg.modem_preset);
+        } else {
+            v.presetName = "personalizzato";
         }
+        v.powerDbm = loraCfg.tx_power <= 0 || loraCfg.tx_power > kMaxPower ? kMaxPower : loraCfg.tx_power;
     }
-    refreshRadioLabels();
+    v.hasBluetooth = hasBluetooth;
+    if (haveBluetoothCfg) {
+        v.btEnabled = bluetoothCfg.enabled;
+        v.btMode = (int)bluetoothCfg.mode;
+        v.btPin = bluetoothCfg.fixed_pin;
+    }
+    v.hasWifi = hasWifi;
+    if (haveNetworkCfg) {
+        v.wifiEnabled = networkCfg.wifi_enabled;
+        v.wifiSsid = networkCfg.wifi_ssid;
+    }
+    if (havePositionCfg)
+        v.gpsMode = (int)positionCfg.gps_mode;
+    v.screenTimeout = (int)uiConfig.screen_timeout;
+    v.canShutdown = canShutdown;
+    v.firmware = fwVersion;
+    v.hwModel = hwModel == meshtastic_HardwareModel_T_DECK ? "LILYGO T-Deck" : std::to_string(hwModel);
+    v.nodeNum = ownNode;
+    MtDarkUI::instance().setSettings(v);
+}
+
+void TFTView_MTDark::updateNetworkConfig(const meshtastic_Config_NetworkConfig &cfg)
+{
+    networkCfg = cfg;
+    haveNetworkCfg = true;
+    pushSettings();
+}
+
+void TFTView_MTDark::updateBluetoothConfig(const meshtastic_Config_BluetoothConfig &cfg, uint32_t id)
+{
+    bluetoothCfg = cfg;
+    haveBluetoothCfg = true;
+    pushSettings();
+}
+
+void TFTView_MTDark::updatePositionConfig(const meshtastic_Config_PositionConfig &cfg)
+{
+    positionCfg = cfg;
+    havePositionCfg = true;
+    pushSettings();
+}
+
+void TFTView_MTDark::updateDisplayConfig(const meshtastic_Config_DisplayConfig &cfg)
+{
+    displayCfg = cfg;
+    haveDisplayCfg = true;
+}
+
+void TFTView_MTDark::setDeviceMetaData(int hw_model, const char *version, bool has_bluetooth, bool has_wifi, bool has_eth,
+                                       bool can_shutdown)
+{
+    hwModel = hw_model;
+    snprintf(fwVersion, sizeof(fwVersion), "%s", version ? version : "");
+    hasBluetooth = has_bluetooth;
+    hasWifi = has_wifi;
+    canShutdown = can_shutdown;
+    pushSettings();
+}
+
+// reboot / shutdown: same sequence as the official MUI (admin request; local fallback when standalone)
+void TFTView_MTDark::rebootNow(void)
+{
+    MtDarkUI::instance().showBusy("Riavvio", "Il nodo si sta riavviando...");
+    controller->requestReboot(5, ownNode);
+    if (controller->isStandalone())
+        lv_timer_create(timerReboot, 4000, nullptr);
+}
+
+void TFTView_MTDark::shutdownNow(void)
+{
+    MtDarkUI::instance().showBusy("Spegnimento", "Il T-Deck si sta spegnendo...");
+    controller->requestShutdown(5, ownNode);
+    if (controller->isStandalone())
+        lv_timer_create(timerShutdown, 4000, nullptr);
+}
+
+void TFTView_MTDark::timerReboot(lv_timer_t *t)
+{
+    ILOG_INFO("MTDark: rebooting...");
+    gui->controller->stop();
+    delay(4000);
+#if defined(ARCH_PORTDUINO)
+    extern void reboot();
+    reboot();
+#elif defined(ARCH_ESP32)
+    esp_restart();
+#endif
+}
+
+void TFTView_MTDark::timerShutdown(lv_timer_t *t)
+{
+    ILOG_INFO("MTDark: shutdown...");
+    gui->controller->stop();
+    delay(1000);
+#if defined(ARCH_PORTDUINO)
+    exit(2);
+#elif defined(ARCH_ESP32)
+    esp_deep_sleep_start();
+#endif
 }
 
 // ============================================================================ nodes
@@ -402,6 +605,10 @@ void TFTView_MTDark::addOrUpdateNode(uint32_t nodeNum, uint8_t channel, uint32_t
 void TFTView_MTDark::addOrUpdateNode(uint32_t nodeNum, uint8_t channel, uint32_t lastHeard, const meshtastic_User &cfg)
 {
     known.insert(nodeNum);
+    if (nodeNum == ownNode && ownNode) {
+        ownUser = cfg;
+        haveOwnUser = true;
+    }
     NodeView &n = nodeViews[nodeNum];
     n.num = nodeNum;
     n.shortName = cfg.short_name;
@@ -411,6 +618,8 @@ void TFTView_MTDark::addOrUpdateNode(uint32_t nodeNum, uint8_t channel, uint32_t
         n.lastHeard = lastHeard;
     nodeCount = (uint32_t)nodeViews.size();
     pushNode(nodeNum);
+    if (nodeNum == ownNode)
+        pushSettings();
 }
 
 void TFTView_MTDark::addNode(uint32_t nodeNum, uint8_t channel, const char *userShort, const char *userLong, uint32_t lastHeard,

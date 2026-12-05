@@ -154,16 +154,33 @@ Meshtastic come al solito.
 - I parametri (passo, tempo di misura per punto, pausa tra sweep) sono in
   `device-ui/include/util/MtDarkBridge.h` (`SpectrumParams`).
 
-## Setup: cosa salva davvero
+## Impostazioni (scheda SETUP)
 
-- **Ruolo**: CLIENT / CLIENT_MUTE / CLIENT_HIDDEN / TRACKER. Il ROUTER non è proposto apposta,
-  perché Meshtastic lo sconsiglia sui portatili.
-- **Modem**: gli 8 preset principali. **Potenza**: 10/14/17/20/22 dBm (22 è il massimo della
-  SX1262 del T-Deck; il limite EU per 869.4–869.65 è 27 dBm ERP).
-- Le modifiche diventano **ambra** finché non premi **SALVA MODIFICHE**. Cambiare il ruolo fa
-  riavviare il nodo. Cambiare il preset ti porta su un'altra "rete": gli altri nodi devono
-  usare lo stesso preset.
-- **Backlight** e **avvisi audio** si applicano subito e vengono salvati dopo 3 secondi.
+Un elenco a sezioni: muoviti con il trackball su/giù e premi per aprire una voce. Ogni modifica si
+conferma in una finestra; **Esc** la chiude senza cambiare nulla. I comandi inviati al nodo sono gli
+stessi della UI ufficiale (`TFTView_320x240`).
+
+| Sezione | Voce | Cosa fa |
+|---|---|---|
+| Dispositivo | **Nome nodo** | nome lungo e nome breve (max 4 caratteri) |
+| | **Ruolo** | CLIENT / CLIENT_MUTE / CLIENT_HIDDEN / TRACKER (il ROUTER non è proposto: Meshtastic lo sconsiglia sui portatili) |
+| | **Regione** | tutte le regioni LoRa del firmware; in Italia **EU_868** |
+| | **Modem LoRa** | gli 8 preset principali: tutti i nodi della rete devono usare lo stesso |
+| | **Potenza RF** | 10/14/17/20/22 dBm (22 è il massimo della SX1262 del T-Deck) |
+| Connettività | **Bluetooth** | acceso/spento, con PIN mostrato se fisso |
+| | **WiFi** | acceso/spento e *Imposta rete…* (SSID e password). Con il WiFi acceso il firmware spegne il Bluetooth |
+| | **GPS** | acceso/spento |
+| Schermo e audio | **Luminosità** | cursore, si applica subito |
+| | **Spegnimento schermo** | mai / 15 s / 30 s / 1, 2, 5, 10 min |
+| | **Avvisi audio** | ON/OFF, si applica subito |
+| Sistema | **Informazioni** | ID nodo, hardware, versione firmware |
+| | **Riavvia** | riavvio del nodo |
+| | **Modalità standard** | riavvia con l'interfaccia classica Meshtastic (BaseUI) e Bluetooth acceso, come la voce della UI ufficiale. Per tornare a questa interfaccia: dall'app imposta *Display → Modalità display* su **Color** |
+| | **Spegni** | spegne il T-Deck |
+
+Ruolo, regione, preset, potenza, Bluetooth, WiFi e GPS vengono applicati dal firmware, che
+**riavvia il nodo** quando serve. Luminosità, spegnimento schermo e avvisi si salvano dopo 3 secondi
+senza riavvio.
 
 ---
 
@@ -249,6 +266,7 @@ interrompere: il caricamento vero e proprio dura circa un minuto.
 
 ## Cosa non c'è (ancora) rispetto alla MUI originale
 
-Mappa con tile offline, traceroute, impostazioni avanzate (WiFi/BT/MQTT/moduli), modalità
-programmazione dal logo di avvio, popup dei nuovi messaggi, blocco schermo.
+Mappa con tile offline, traceroute, gestione dei canali (aggiunta/modifica), MQTT e moduli,
+lingua e tema, blocco schermo con PIN, backup/ripristino, modalità programmazione dal logo di
+avvio, popup dei nuovi messaggi.
 Per tutto questo resta disponibile l'app o la MUI originale (`env:t-deck-tft`).

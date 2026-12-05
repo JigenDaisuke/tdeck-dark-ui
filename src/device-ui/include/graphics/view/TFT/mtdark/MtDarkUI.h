@@ -42,6 +42,33 @@ struct NodeView {
 
 enum class RadioState : uint8_t { Idle, Rx, Tx, Scan };
 
+/** What the SETUP tab shows. Filled by the adapter from the node's configuration. */
+struct SettingsView {
+    std::string longName, shortName;
+    int roleIdx = -1;       // index in SettingsOptions::roles, -1 = a role not offered (shown by name)
+    std::string roleName;
+    int regionIdx = -1;
+    std::string regionName;
+    int presetIdx = -1;
+    std::string presetName, presetDetail;
+    int powerDbm = 0;
+    bool hasBluetooth = true, btEnabled = false;
+    int btMode = 0;          // 0 random PIN, 1 fixed PIN, 2 no PIN
+    uint32_t btPin = 0;
+    bool hasWifi = true, wifiEnabled = false;
+    std::string wifiSsid;
+    int gpsMode = -1;        // -1 unknown, 0 off, 1 on, 2 not present
+    int screenTimeout = 30;  // seconds, 0 = never
+    bool canShutdown = true;
+    std::string firmware, hwModel;
+    uint32_t nodeNum = 0;
+};
+
+struct SettingsOptions {
+    std::vector<std::string> roles, regions, presets;
+    std::vector<int> powersDbm, timeouts;
+};
+
 class MtDarkUI
 {
   public:
@@ -53,8 +80,15 @@ class MtDarkUI
         std::function<void(bool active)> spectrumActive;
         std::function<void(uint8_t percent)> brightness;
         std::function<void(bool enabled)> alerts;
-        std::function<void(int roleIdx, int presetIdx, int powerDbm)> saveRadioSetup;
         std::function<void(Tab tab)> tabChanged;
+        // settings: each call applies one change (the node may reboot to apply it)
+        std::function<void(const char *shortName, const char *longName)> setNames;
+        std::function<void(int idx)> setRole, setRegion, setPreset;
+        std::function<void(int dbm)> setPower;
+        std::function<void(int seconds)> setScreenTimeout;
+        std::function<void(bool on)> setBluetooth, setWifi, setGpsEnabled;
+        std::function<void(const char *ssid, const char *psk)> setWifiNetwork;
+        std::function<void()> reboot, shutdown, rebootStandardUi;
     };
 
     static MtDarkUI &instance();
@@ -94,11 +128,14 @@ class MtDarkUI
     void setMessageStatus(uint32_t uiMsgId, int status); // 0 pending, 1 delivered, 2 failed
 
     // ---- setup
-    void setSetupOptions(const std::vector<std::string> &roles, const std::vector<std::string> &presets,
-                         const std::vector<int> &powersDbm);
-    void setSetupCurrent(int roleIdx, int presetIdx, int powerDbm, const char *presetDetail);
+    void setSettingsOptions(const SettingsOptions &opts);
+    void setSettings(const SettingsView &v);
     void setBrightness(uint8_t percent);
     void setAlerts(bool enabled);
+    /** full-screen notice without buttons, e.g. while the node reboots */
+    void showBusy(const char *title, const char *message);
+    /** dialog with a message and an OK button */
+    void showMessage(const char *title, const char *message);
 
     // ---- spectrum
     void setSpectrumBand(float startMHz, float endMHz, float activeMHz, const char *presetShort, float meshStartMHz,
@@ -149,7 +186,26 @@ class MtDarkUI
     void resetPeak();
 
     // setup helpers
-    void refreshSetupCards();
+    enum SettingId : uint8_t {
+        SetName, SetRole, SetRegion, SetPreset, SetPower, SetBluetooth, SetWifi, SetGps, SetTimeout, SetAlerts,
+        SetInfo, SetReboot, SetStandardUi, SetShutdown, SetCount
+    };
+    void addSettingsSection(lv_obj_t *list, const char *title);
+    void addSettingRow(lv_obj_t *list, SettingId id, const char *title);
+    void refreshSettings();
+    void onSettingClicked(SettingId id);
+
+    // modal dialogs (on the top layer; keyboard/trackball focus moves into them)
+    lv_obj_t *openDialog(const char *title, const char *note);
+    lv_obj_t *dialogButton(lv_obj_t *parent, const char *txt, bool primary, bool danger);
+    void closeDialog();
+    void showChoice(const char *title, const char *note, const std::vector<std::string> &options, int current,
+                    std::function<void(int)> onPick);
+    void showConfirm(const char *title, const char *message, const char *okText, bool danger, std::function<void()> onOk);
+    void showText(const char *title, const char *note, const std::vector<std::string> &labels,
+                  const std::vector<std::string> &values, const std::vector<int> &maxLen, int passwordField,
+                  std::function<void(const std::vector<std::string> &)> onOk);
+
 
     // static event trampolines
     static void onKey(lv_event_t *e);
@@ -235,15 +291,20 @@ class MtDarkUI
     std::string presetShort = "LF";
 
     // setup
-    std::vector<std::string> roleOpts, presetOpts;
-    std::vector<int> powerOpts;
-    int roleCur = 0, presetCur = 0, powerCur = 0;   // confirmed
-    int rolePend = 0, presetPend = 0, powerPend = 0; // edited
-    std::string presetDetail;
-    lv_obj_t *lblRole = nullptr, *lblRoleSub = nullptr, *lblPreset = nullptr, *lblPresetSub = nullptr,
-             *lblPower = nullptr, *lblPowerSub = nullptr, *lblAudio = nullptr, *slider = nullptr, *lblBright = nullptr,
-             *btnSave = nullptr, *btnCancel = nullptr;
+    SettingsOptions setOpts;
+    SettingsView setView;
     bool alertsOn = true;
+    lv_obj_t *settingsList = nullptr, *slider = nullptr, *lblBright = nullptr;
+    lv_obj_t *setRow[SetCount] = {}, *setVal[SetCount] = {};
+
+    // dialog
+    lv_obj_t *dlg = nullptr;
+    std::vector<lv_obj_t *> dlgFocus;
+    lv_obj_t *dlgReturnFocus = nullptr;
+    std::vector<lv_obj_t *> dlgFields;
+    std::function<void(int)> dlgPick;
+    std::function<void()> dlgOk;
+    std::function<void(const std::vector<std::string> &)> dlgTextOk;
 
     // styles
     lv_style_t stCard, stBar, stFocus;

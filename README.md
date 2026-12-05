@@ -19,13 +19,17 @@ resta pienamente compatibile con la rete Meshtastic, l'app e le altre funzioni.
 - **Analizzatore di spettro 863–870 MHz** con peak hold e waterfall, misurato dalla SX1262
 - **Radar**: distanza e azimut dei nodi rispetto alla tua posizione GPS
 - **Chat**: canali e messaggi diretti, con conferma di consegna
-- **Setup rapido**: ruolo, preset, potenza, retroilluminazione, avvisi
+- **Impostazioni complete**: nome del nodo, ruolo, regione, preset, potenza, Bluetooth, WiFi (con
+  rete e password), GPS, luminosità, spegnimento schermo, avvisi, informazioni, riavvio, spegnimento
+  e **riavvio in modalità standard** (BaseUI), con gli stessi comandi della UI ufficiale
 
 | HOME | CHAT | NODI |
 |---|---|---|
 | ![](screenshots/01_home.png) | ![](screenshots/02_chat.png) | ![](screenshots/03_nodi.png) |
 | **RADAR** | **SCAN** | **SETUP** |
 | ![](screenshots/04_radar.png) | ![](screenshots/05_scan.png) | ![](screenshots/07_setup.png) |
+| **SETUP – Sistema** | **Scelta di un'opzione** | **Modalità standard** |
+| ![](screenshots/08_setup_sistema.png) | ![](screenshots/09_dialog_scelta.png) | ![](screenshots/11_dialog_modalita_standard.png) |
 
 ## Stato
 
@@ -75,6 +79,11 @@ pio run -e t-deck-mtdark -t upload
 
 Guida passo-passo per Windows (VS Code + PlatformIO), comandi da tastiera e dettagli tecnici:
 **[docs/INSTALLAZIONE.md](docs/INSTALLAZIONE.md)**
+
+## Aggiornare a una nuova versione
+
+Chiudi VS Code e rilancia `scripts/prepara-windows.bat`: scarica l'ultima versione delle patch e la
+riapplica. Poi riapri VS Code e ricompila `t-deck-mtdark` (molto più veloce della prima volta).
 
 ## Contenuto della repo
 

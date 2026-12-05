@@ -519,6 +519,12 @@ void MtDarkUI::rebuildGroup()
     if (!group)
         return;
     lv_group_remove_all_objs(group);
+    if (dlg) { // modal dialog: only its controls take focus
+        for (lv_obj_t *o : dlgFocus)
+            lv_group_add_obj(group, o);
+        lv_group_set_editing(group, false);
+        return;
+    }
     for (int i = 0; i < TabCount; i++)
         lv_group_add_obj(group, dockBtn[i]);
     for (lv_obj_t *o : tabFocus[current])
@@ -557,6 +563,12 @@ void MtDarkUI::onKey(lv_event_t *e)
     bool isDock = false;
     for (int i = 0; i < TabCount; i++)
         isDock |= (target == ui.dockBtn[i]);
+
+    if (ui.dlg) {
+        if (key == LV_KEY_ESC)
+            ui.closeDialog();
+        return; // no tab hotkeys while a dialog is open; text fields get their characters as usual
+    }
 
     if (key == LV_KEY_ESC) {
         ui.focusDock();
@@ -1762,86 +1774,51 @@ void MtDarkUI::renderSpectrum()
     lv_obj_invalidate(canvas);
 }
 
-// ============================================================================ SETUP
+// ============================================================================ SETUP (settings list)
+static const char *kSettingTitles[] = {"Nome nodo",  "Ruolo",       "Regione",          "Modem LoRa", "Potenza RF",
+                                       "Bluetooth",  "WiFi",        "GPS",              "Spegnimento schermo",
+                                       "Avvisi audio", "Informazioni", "Riavvia",        "Modalità standard",
+                                       "Spegni"};
+
 void MtDarkUI::buildSetup(lv_obj_t *p)
 {
-    const int32_t gap = 5, cw = (IN_W - gap) / 2, ch = 50;
-    struct CardDef {
-        const char *title;
-        lv_obj_t **val;
-        lv_obj_t **sub;
-        lv_color_t color;
-    } defs[4] = {{"RUOLO MESH", &lblRole, &lblRoleSub, col::emerald()},
-                 {"MODEM LORA", &lblPreset, &lblPresetSub, col::cyan()},
-                 {"POTENZA RF", &lblPower, &lblPowerSub, col::amber()},
-                 {"AVVISI AUDIO", &lblAudio, nullptr, col::text()}};
-    for (int i = 0; i < 4; i++) {
-        lv_obj_t *c = lv_button_create(p);
-        lv_obj_remove_style_all(c);
-        lv_obj_add_style(c, &stCard, 0);
-        lv_obj_set_style_bg_color(c, col::cardActive(), LV_STATE_PRESSED);
-        lv_obj_set_style_pad_ver(c, 4, 0);
-        lv_obj_set_style_pad_hor(c, 8, 0);
-        lv_obj_set_size(c, cw, ch);
-        lv_obj_set_pos(c, (i % 2) * (cw + gap), (i / 2) * (ch + gap));
-        lv_obj_set_scrollable(c, false);
-        focusable(c, TabSetup);
-        lv_obj_t *t = makeLabel(c, F10, col::muted(), defs[i].title);
-        lv_obj_align(t, LV_ALIGN_TOP_LEFT, 0, 0);
-        *defs[i].val = makeLabel(c, F14, defs[i].color, "--");
-        lv_obj_align(*defs[i].val, LV_ALIGN_LEFT_MID, 0, 2);
-        lv_obj_t *s = makeLabel(c, F10, col::muted(), "");
-        lv_obj_align(s, LV_ALIGN_BOTTOM_LEFT, 0, 0);
-        if (defs[i].sub)
-            *defs[i].sub = s;
-        else
-            lv_label_set_text(s, "Speaker I2S");
-        lv_obj_set_user_data(c, (void *)(uintptr_t)i);
-        lv_obj_add_event_cb(
-            c,
-            [](lv_event_t *e) {
-                MtDarkUI &ui = MtDarkUI::instance();
-                int which = (int)(uintptr_t)lv_obj_get_user_data(lv_event_get_target_obj(e));
-                if (which == 0 && !ui.roleOpts.empty())
-                    ui.rolePend = (ui.rolePend + 1) % (int)ui.roleOpts.size();
-                else if (which == 1 && !ui.presetOpts.empty())
-                    ui.presetPend = (ui.presetPend + 1) % (int)ui.presetOpts.size();
-                else if (which == 2 && !ui.powerOpts.empty()) {
-                    auto it = std::find(ui.powerOpts.begin(), ui.powerOpts.end(), ui.powerPend);
-                    size_t k = it == ui.powerOpts.end() ? 0 : (size_t)(it - ui.powerOpts.begin()) + 1;
-                    ui.powerPend = ui.powerOpts[k % ui.powerOpts.size()];
-                } else if (which == 3) {
-                    ui.alertsOn = !ui.alertsOn;
-                    if (ui.cb.alerts)
-                        ui.cb.alerts(ui.alertsOn);
-                }
-                ui.refreshSetupCards();
-            },
-            LV_EVENT_CLICKED, nullptr);
-    }
+    settingsList = lv_obj_create(p);
+    noPad(settingsList);
+    lv_obj_set_size(settingsList, IN_W, VIEW_H - 2 * PAD);
+    lv_obj_set_scrollable(settingsList, true);
+    lv_obj_set_scroll_dir(settingsList, LV_DIR_VER);
+    lv_obj_set_scrollbar_mode(settingsList, LV_SCROLLBAR_MODE_ACTIVE);
+    lv_obj_set_flex_flow(settingsList, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(settingsList, 4, 0);
+    lv_obj_set_style_pad_right(settingsList, 4, 0);
 
-    // backlight
-    const int32_t by = 2 * (ch + gap);
-    lv_obj_t *bl = makeCard(p, IN_W, 30);
+    addSettingsSection(settingsList, "DISPOSITIVO");
+    for (SettingId id : {SetName, SetRole, SetRegion, SetPreset, SetPower})
+        addSettingRow(settingsList, id, kSettingTitles[id]);
+
+    addSettingsSection(settingsList, "CONNETTIVITÀ");
+    for (SettingId id : {SetBluetooth, SetWifi, SetGps})
+        addSettingRow(settingsList, id, kSettingTitles[id]);
+
+    addSettingsSection(settingsList, "SCHERMO E AUDIO");
+    // brightness: slider row
+    lv_obj_t *bl = makeCard(settingsList, IN_W - 4, 32);
     lv_obj_set_style_pad_ver(bl, 0, 0);
     lv_obj_set_style_pad_hor(bl, 10, 0);
-    lv_obj_set_pos(bl, 0, by);
-    lv_obj_t *blT = makeLabel(bl, F10, col::muted(), "BACKLIGHT");
+    lv_obj_t *blT = makeLabel(bl, F12, col::muted(), "Luminosità");
     lv_obj_align(blT, LV_ALIGN_LEFT_MID, 0, 0);
     slider = lv_slider_create(bl);
-    lv_obj_set_size(slider, IN_W - 20 - 64 - 40, 6);
-    lv_obj_align(slider, LV_ALIGN_LEFT_MID, 64, 0);
+    lv_obj_set_size(slider, IN_W - 24 - 84 - 44, 6);
+    lv_obj_align(slider, LV_ALIGN_LEFT_MID, 84, 0);
     lv_slider_set_range(slider, 5, 100);
     lv_slider_set_value(slider, 80, LV_ANIM_OFF);
-    lv_obj_set_style_bg_color(slider, lv_color_hex(0xCBD5E1), LV_PART_MAIN);
+    lv_obj_set_style_bg_color(slider, lv_color_hex(0x334155), LV_PART_MAIN);
     lv_obj_set_style_bg_opa(slider, LV_OPA_COVER, LV_PART_MAIN);
     lv_obj_set_style_bg_color(slider, col::emerald(), LV_PART_INDICATOR);
     lv_obj_set_style_bg_color(slider, lv_color_hex(0xE2E8F0), LV_PART_KNOB);
-    lv_obj_set_style_border_color(slider, lv_color_hex(0x334155), LV_PART_KNOB);
-    lv_obj_set_style_border_width(slider, 2, LV_PART_KNOB);
-    lv_obj_set_style_pad_all(slider, 6, LV_PART_KNOB);
+    lv_obj_set_style_pad_all(slider, 5, LV_PART_KNOB);
     lv_obj_set_style_outline_width(slider, 0, LV_STATE_FOCUS_KEY);
-    lv_obj_set_style_border_color(slider, col::emerald(), (lv_style_selector_t)LV_PART_KNOB | LV_STATE_FOCUS_KEY);
+    lv_obj_set_style_bg_color(slider, col::emerald(), (lv_style_selector_t)LV_PART_KNOB | LV_STATE_FOCUS_KEY);
     focusable(slider, TabSetup);
     lblBright = makeLabel(bl, F12, col::emerald(), "80%");
     lv_obj_align(lblBright, LV_ALIGN_RIGHT_MID, 0, 0);
@@ -1850,63 +1827,74 @@ void MtDarkUI::buildSetup(lv_obj_t *p)
         [](lv_event_t *e) {
             MtDarkUI &ui = MtDarkUI::instance();
             int v = lv_slider_get_value(lv_event_get_target_obj(e));
-            lv_label_set_text_fmt(ui.lblBright, "%d%%", v);
+            char b[8];
+            snprintf(b, sizeof(b), "%d%%", v);
+            setText(ui.lblBright, b);
             if (ui.cb.brightness)
                 ui.cb.brightness((uint8_t)v);
         },
         LV_EVENT_VALUE_CHANGED, nullptr);
+    for (SettingId id : {SetTimeout, SetAlerts})
+        addSettingRow(settingsList, id, kSettingTitles[id]);
 
-    // save / cancel radio changes
-    const int32_t sy = by + 30 + gap, sh = VIEW_H - 2 * PAD - sy;
-    btnSave = makeButton(p, cw, sh, LV_SYMBOL_SAVE "  SALVA MODIFICHE", col::emerald(), col::emeraldDim(), col::emerald());
-    lv_obj_set_style_text_font(lv_obj_get_child(btnSave, 0), F10, 0);
-    lv_obj_set_pos(btnSave, 0, sy);
-    focusable(btnSave, TabSetup);
-    lv_obj_add_event_cb(
-        btnSave,
-        [](lv_event_t *) {
-            MtDarkUI &ui = MtDarkUI::instance();
-            if (ui.cb.saveRadioSetup)
-                ui.cb.saveRadioSetup(ui.rolePend, ui.presetPend, ui.powerPend);
-            ui.roleCur = ui.rolePend;
-            ui.presetCur = ui.presetPend;
-            ui.powerCur = ui.powerPend;
-            ui.refreshSetupCards();
-        },
-        LV_EVENT_CLICKED, nullptr);
-    btnCancel = makeButton(p, cw, sh, "ANNULLA", col::muted(), col::card(), col::border());
-    lv_obj_set_style_text_font(lv_obj_get_child(btnCancel, 0), F10, 0);
-    lv_obj_set_pos(btnCancel, cw + gap, sy);
-    focusable(btnCancel, TabSetup);
-    lv_obj_add_event_cb(
-        btnCancel,
-        [](lv_event_t *) {
-            MtDarkUI &ui = MtDarkUI::instance();
-            ui.rolePend = ui.roleCur;
-            ui.presetPend = ui.presetCur;
-            ui.powerPend = ui.powerCur;
-            ui.refreshSetupCards();
-        },
-        LV_EVENT_CLICKED, nullptr);
-    refreshSetupCards();
+    addSettingsSection(settingsList, "SISTEMA");
+    for (SettingId id : {SetInfo, SetReboot, SetStandardUi, SetShutdown})
+        addSettingRow(settingsList, id, kSettingTitles[id]);
+
+    refreshSettings();
 }
 
-void MtDarkUI::setSetupOptions(const std::vector<std::string> &roles, const std::vector<std::string> &presets,
-                               const std::vector<int> &powers)
+void MtDarkUI::addSettingsSection(lv_obj_t *list, const char *title)
 {
-    roleOpts = roles;
-    presetOpts = presets;
-    powerOpts = powers;
-    refreshSetupCards();
+    lv_obj_t *l = makeLabel(list, F12, col::muted(), title); // device-ui font: has accented letters
+    lv_obj_set_style_pad_top(l, lv_obj_get_child_count(list) > 1 ? 6 : 0, 0);
+    lv_obj_set_style_pad_left(l, 2, 0);
 }
 
-void MtDarkUI::setSetupCurrent(int roleIdx, int presetIdx, int powerDbm, const char *detail)
+void MtDarkUI::addSettingRow(lv_obj_t *list, SettingId id, const char *title)
 {
-    roleCur = rolePend = roleIdx;
-    presetCur = presetPend = presetIdx;
-    powerCur = powerPend = powerDbm;
-    presetDetail = detail ? detail : "";
-    refreshSetupCards();
+    lv_obj_t *row = lv_button_create(list);
+    lv_obj_remove_style_all(row);
+    lv_obj_add_style(row, &stCard, 0);
+    lv_obj_set_style_bg_color(row, col::cardActive(), LV_STATE_PRESSED);
+    lv_obj_set_style_bg_color(row, col::cardActive(), LV_STATE_FOCUS_KEY);
+    lv_obj_set_style_pad_ver(row, 0, 0);
+    lv_obj_set_style_pad_hor(row, 10, 0);
+    lv_obj_set_size(row, IN_W - 4, 32);
+    lv_obj_set_scrollable(row, false);
+    lv_obj_set_user_data(row, (void *)(uintptr_t)id);
+    focusable(row, TabSetup);
+    lv_obj_add_event_cb(
+        row,
+        [](lv_event_t *e) {
+            auto sid = (SettingId)(uintptr_t)lv_obj_get_user_data(lv_event_get_target_obj(e));
+            MtDarkUI::instance().onSettingClicked(sid);
+        },
+        LV_EVENT_CLICKED, nullptr);
+
+    const bool danger = id == SetShutdown;
+    lv_obj_t *t = makeLabel(row, F12, danger ? col::red() : col::text(), title);
+    lv_obj_align(t, LV_ALIGN_LEFT_MID, 0, 0);
+    lv_obj_t *v = makeLabel(row, F12, col::muted(), "");
+    lv_label_set_long_mode(v, LV_LABEL_LONG_MODE_DOTS);
+    lv_obj_set_style_max_width(v, 170, 0);
+    lv_obj_set_width(v, LV_SIZE_CONTENT);
+    lv_obj_set_style_text_align(v, LV_TEXT_ALIGN_RIGHT, 0);
+    lv_obj_align(v, LV_ALIGN_RIGHT_MID, 0, 0);
+    setRow[id] = row;
+    setVal[id] = v;
+}
+
+void MtDarkUI::setSettingsOptions(const SettingsOptions &opts)
+{
+    setOpts = opts;
+    refreshSettings();
+}
+
+void MtDarkUI::setSettings(const SettingsView &v)
+{
+    setView = v;
+    refreshSettings();
 }
 
 void MtDarkUI::setBrightness(uint8_t percent)
@@ -1914,50 +1902,488 @@ void MtDarkUI::setBrightness(uint8_t percent)
     if (!slider)
         return;
     lv_slider_set_value(slider, percent, LV_ANIM_OFF);
-    lv_label_set_text_fmt(lblBright, "%d%%", percent);
+    char b[8];
+    snprintf(b, sizeof(b), "%d%%", percent);
+    setText(lblBright, b);
 }
 
 void MtDarkUI::setAlerts(bool enabled)
 {
     alertsOn = enabled;
-    refreshSetupCards();
+    refreshSettings();
 }
 
-void MtDarkUI::refreshSetupCards()
+static const char *timeoutText(int s, char *buf, size_t len)
 {
-    if (!lblRole)
-        return;
-    const bool pendRole = rolePend != roleCur, pendPreset = presetPend != presetCur, pendPower = powerPend != powerCur;
-    auto opt = [](const std::vector<std::string> &v, int i) {
-        return (i >= 0 && i < (int)v.size()) ? v[i].c_str() : "--";
-    };
-    lv_label_set_text(lblRole, opt(roleOpts, rolePend));
-    lv_obj_set_style_text_color(lblRole, pendRole ? col::amber() : col::emerald(), 0);
-    lv_label_set_text(lblRoleSub, pendRole ? "Modificato: premi SALVA" : "Premi per cambiare");
-
-    lv_label_set_text(lblPreset, opt(presetOpts, presetPend));
-    lv_obj_set_style_text_color(lblPreset, pendPreset ? col::amber() : col::cyan(), 0);
-    lv_label_set_text(lblPresetSub, pendPreset ? "Modificato: premi SALVA" : presetDetail.c_str());
-
-    char b[32];
-    snprintf(b, sizeof(b), "%d dBm (%.0fmW)", powerPend, pow(10.0, powerPend / 10.0));
-    lv_label_set_text(lblPower, b);
-    lv_obj_set_style_text_color(lblPower, pendPower ? col::red() : col::amber(), 0);
-    lv_label_set_text(lblPowerSub, pendPower ? "Modificato: premi SALVA" : "Banda EU 868MHz");
-
-    lv_label_set_text(lblAudio, alertsOn ? "ATTIVI" : "DISATTIVI");
-    lv_obj_set_style_text_color(lblAudio, alertsOn ? col::text() : col::muted(), 0);
-
-    // dimmed via colours, not lv_obj_set_style_opa: opacity < 100% forces an extra render layer
-    const bool pending = pendRole || pendPreset || pendPower;
-    if (pending)
-        lv_obj_remove_state(btnSave, LV_STATE_DISABLED);
+    if (s <= 0)
+        snprintf(buf, len, "mai");
+    else if (s < 60)
+        snprintf(buf, len, "%d s", s);
     else
-        lv_obj_add_state(btnSave, LV_STATE_DISABLED);
-    lv_obj_set_style_border_color(btnSave, pending ? col::emerald() : col::border(), 0);
-    lv_obj_set_style_bg_color(btnSave, pending ? col::emeraldDim() : col::card(), 0);
-    setTextColor(lv_obj_get_child(btnSave, 0), pending ? col::emerald() : col::muted());
-    setTextColor(lv_obj_get_child(btnCancel, 0), pending ? col::text() : col::border());
+        snprintf(buf, len, "%d min", s / 60);
+    return buf;
+}
+
+void MtDarkUI::refreshSettings()
+{
+    if (!setVal[SetName])
+        return;
+    const SettingsView &v = setView;
+    char b[96];
+    auto put = [&](SettingId id, const char *txt, lv_color_t c) {
+        setText(setVal[id], txt);
+        setTextColor(setVal[id], c);
+        lv_obj_align(setVal[id], LV_ALIGN_RIGHT_MID, 0, 0);
+    };
+    auto opt = [](const std::vector<std::string> &o, int i, const std::string &fallback) {
+        return (i >= 0 && i < (int)o.size()) ? o[i] : (fallback.empty() ? std::string("--") : fallback);
+    };
+
+    if (v.longName.empty())
+        put(SetName, "--", col::muted());
+    else {
+        snprintf(b, sizeof(b), "%s (%s)", v.longName.c_str(), v.shortName.c_str());
+        put(SetName, b, col::emerald());
+    }
+    put(SetRole, opt(setOpts.roles, v.roleIdx, v.roleName).c_str(), col::emerald());
+    put(SetRegion, opt(setOpts.regions, v.regionIdx, v.regionName).c_str(), col::cyan());
+    put(SetPreset, opt(setOpts.presets, v.presetIdx, v.presetName).c_str(), col::cyan());
+    snprintf(b, sizeof(b), "%d dBm (%.0f mW)", v.powerDbm, pow(10.0, v.powerDbm / 10.0));
+    put(SetPower, v.powerDbm ? b : "--", col::amber());
+
+    if (!v.hasBluetooth)
+        put(SetBluetooth, "non presente", col::muted());
+    else if (!v.btEnabled)
+        put(SetBluetooth, "OFF", col::muted());
+    else {
+        if (v.btMode == 1)
+            snprintf(b, sizeof(b), "ON • PIN %06u", (unsigned)v.btPin);
+        else
+            snprintf(b, sizeof(b), v.btMode == 2 ? "ON • senza PIN" : "ON • PIN casuale");
+        put(SetBluetooth, b, col::cyan());
+    }
+
+    if (!v.hasWifi)
+        put(SetWifi, "non presente", col::muted());
+    else if (!v.wifiEnabled)
+        put(SetWifi, v.wifiSsid.empty() ? "OFF" : ("OFF • " + v.wifiSsid).c_str(), col::muted());
+    else {
+        snprintf(b, sizeof(b), "ON • %s", v.wifiSsid.empty() ? "rete non impostata" : v.wifiSsid.c_str());
+        put(SetWifi, b, col::cyan());
+    }
+
+    static const char *gps[] = {"OFF", "ON", "non presente"};
+    put(SetGps, v.gpsMode >= 0 && v.gpsMode <= 2 ? gps[v.gpsMode] : "--", v.gpsMode == 1 ? col::emerald() : col::muted());
+    put(SetTimeout, timeoutText(v.screenTimeout, b, sizeof(b)), col::text());
+    put(SetAlerts, alertsOn ? "ON" : "OFF", alertsOn ? col::emerald() : col::muted());
+    put(SetInfo, v.firmware.empty() ? "" : v.firmware.c_str(), col::muted());
+    put(SetReboot, "", col::muted());
+    put(SetStandardUi, "BaseUI", col::muted());
+    put(SetShutdown, "", col::muted());
+    if (setRow[SetShutdown])
+        lv_obj_set_hidden(setRow[SetShutdown], !v.canShutdown);
+}
+
+void MtDarkUI::onSettingClicked(SettingId id)
+{
+    dlgReturnFocus = setRow[id];
+    const SettingsView &v = setView;
+    static const char *kReboot = "Il nodo si riavvia per applicare la modifica.";
+    switch (id) {
+    case SetName:
+        showText("Nome nodo", "Nome breve: max 4 caratteri. Il nodo si riavvia.", {"Nome lungo", "Nome breve"},
+                 {v.longName, v.shortName}, {39, 4}, -1, [this](const std::vector<std::string> &f) {
+                     if (!f[0].empty() && !f[1].empty() && cb.setNames)
+                         cb.setNames(f[1].c_str(), f[0].c_str());
+                 });
+        break;
+    case SetRole:
+        showChoice("Ruolo del nodo", kReboot, setOpts.roles, v.roleIdx, [this](int i) {
+            if (cb.setRole && i != setView.roleIdx)
+                cb.setRole(i);
+        });
+        break;
+    case SetRegion:
+        showChoice("Regione LoRa", "Usa solo la regione del tuo Paese (Italia: EU_868). Il nodo si riavvia.",
+                   setOpts.regions, v.regionIdx, [this](int i) {
+                       if (cb.setRegion && i != setView.regionIdx)
+                           cb.setRegion(i);
+                   });
+        break;
+    case SetPreset:
+        showChoice("Modem LoRa", "Tutti i nodi della tua rete devono usare lo stesso preset.", setOpts.presets,
+                   v.presetIdx, [this](int i) {
+                       if (cb.setPreset && i != setView.presetIdx)
+                           cb.setPreset(i);
+                   });
+        break;
+    case SetPower: {
+        std::vector<std::string> o;
+        int cur = -1;
+        for (size_t i = 0; i < setOpts.powersDbm.size(); i++) {
+            char b[32];
+            snprintf(b, sizeof(b), "%d dBm (%.0f mW)", setOpts.powersDbm[i], pow(10.0, setOpts.powersDbm[i] / 10.0));
+            o.push_back(b);
+            if (setOpts.powersDbm[i] == v.powerDbm)
+                cur = (int)i;
+        }
+        showChoice("Potenza RF", kReboot, o, cur, [this](int i) {
+            if (cb.setPower && setOpts.powersDbm[i] != setView.powerDbm)
+                cb.setPower(setOpts.powersDbm[i]);
+        });
+        break;
+    }
+    case SetBluetooth:
+        if (!v.hasBluetooth)
+            break;
+        showChoice("Bluetooth",
+                   "Serve per collegare l'app Meshtastic. Con il WiFi attivo il firmware spegne il Bluetooth. "
+                   "Il nodo si riavvia.",
+                   {"Acceso", "Spento"}, v.btEnabled ? 0 : 1, [this](int i) {
+                       bool on = i == 0;
+                       if (cb.setBluetooth && on != setView.btEnabled)
+                           cb.setBluetooth(on);
+                   });
+        break;
+    case SetWifi: {
+        if (!v.hasWifi)
+            break;
+        std::vector<std::string> o = {"Acceso", "Spento", "Imposta rete..."};
+        showChoice("WiFi", "Con il WiFi attivo il firmware spegne il Bluetooth. Il nodo si riavvia.", o,
+                   v.wifiEnabled ? 0 : 1, [this](int i) {
+                       auto askNetwork = [this]() {
+                           showText("Rete WiFi", "Il nodo si riavvia e si collega a questa rete.", {"Nome rete (SSID)", "Password"},
+                                    {setView.wifiSsid, ""}, {32, 64}, 1, [this](const std::vector<std::string> &f) {
+                                        if (!f[0].empty() && cb.setWifiNetwork)
+                                            cb.setWifiNetwork(f[0].c_str(), f[1].c_str());
+                                    });
+                       };
+                       if (i == 2 || (i == 0 && setView.wifiSsid.empty())) {
+                           closeDialog();
+                           askNetwork();
+                       } else if (cb.setWifi && (i == 0) != setView.wifiEnabled) {
+                           cb.setWifi(i == 0);
+                       }
+                   });
+        break;
+    }
+    case SetGps:
+        if (v.gpsMode == 2 || v.gpsMode < 0)
+            break;
+        showChoice("GPS", kReboot, {"Acceso", "Spento"}, v.gpsMode == 1 ? 0 : 1, [this](int i) {
+            bool on = i == 0;
+            if (cb.setGpsEnabled && on != (setView.gpsMode == 1))
+                cb.setGpsEnabled(on);
+        });
+        break;
+    case SetTimeout: {
+        std::vector<std::string> o;
+        int cur = -1;
+        for (size_t i = 0; i < setOpts.timeouts.size(); i++) {
+            char b[16];
+            o.push_back(timeoutText(setOpts.timeouts[i], b, sizeof(b)));
+            if (setOpts.timeouts[i] == v.screenTimeout)
+                cur = (int)i;
+        }
+        showChoice("Spegnimento schermo", "Dopo quanto tempo di inattività si spegne lo schermo.", o, cur, [this](int i) {
+            setView.screenTimeout = setOpts.timeouts[i];
+            if (cb.setScreenTimeout)
+                cb.setScreenTimeout(setOpts.timeouts[i]);
+            refreshSettings();
+        });
+        break;
+    }
+    case SetAlerts:
+        alertsOn = !alertsOn;
+        if (cb.alerts)
+            cb.alerts(alertsOn);
+        refreshSettings();
+        break;
+    case SetInfo: {
+        char b[200];
+        snprintf(b, sizeof(b), "Nodo: !%08x\nHardware: %s\nFirmware: %s\nInterfaccia: TDeck Dark UI", (unsigned)v.nodeNum,
+                 v.hwModel.empty() ? "--" : v.hwModel.c_str(), v.firmware.empty() ? "--" : v.firmware.c_str());
+        showMessage("Informazioni", b);
+        break;
+    }
+    case SetReboot:
+        showConfirm("Riavvia", "Riavviare il nodo adesso?", "RIAVVIA", false, [this]() {
+            if (cb.reboot)
+                cb.reboot();
+        });
+        break;
+    case SetStandardUi:
+        showConfirm("Modalità standard",
+                    "Il T-Deck si riavvia con l'interfaccia classica di Meshtastic (BaseUI) e il Bluetooth acceso. "
+                    "Per tornare qui: dall'app Meshtastic imposta Display > Modalità schermo su Color.",
+                    "RIAVVIA", false, [this]() {
+                        if (cb.rebootStandardUi)
+                            cb.rebootStandardUi();
+                    });
+        break;
+    case SetShutdown:
+        showConfirm("Spegni", "Spegnere il T-Deck? Per riaccenderlo usa il tasto di accensione.", "SPEGNI", true, [this]() {
+            if (cb.shutdown)
+                cb.shutdown();
+        });
+        break;
+    default:
+        break;
+    }
+}
+
+// ============================================================================ dialogs
+lv_obj_t *MtDarkUI::openDialog(const char *title, const char *note)
+{
+    closeDialog();
+    dlg = lv_obj_create(lv_layer_top());
+    lv_obj_remove_style_all(dlg);
+    lv_obj_set_size(dlg, W, H);
+    lv_obj_set_style_bg_color(dlg, lv_color_hex(0x000000), 0);
+    lv_obj_set_style_bg_opa(dlg, LV_OPA_70, 0);
+    lv_obj_set_clickable(dlg, true); // swallow touches meant for the screen below
+    lv_obj_set_scrollable(dlg, false);
+
+    lv_obj_t *box = makeCard(dlg, W - 24, LV_SIZE_CONTENT);
+    lv_obj_set_style_max_height(box, H - 16, 0);
+    lv_obj_set_style_bg_color(box, col::bar(), 0);
+    lv_obj_set_style_border_color(box, col::emerald(), 0);
+    lv_obj_set_style_pad_all(box, 10, 0);
+    lv_obj_set_flex_flow(box, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(box, 6, 0);
+    lv_obj_center(box);
+    makeLabel(box, F14, col::emerald(), title);
+    if (note && *note) {
+        lv_obj_t *n = makeLabel(box, F12, col::muted(), note);
+        lv_label_set_long_mode(n, LV_LABEL_LONG_MODE_WRAP);
+        lv_obj_set_width(n, lv_pct(100));
+    }
+    dlgFocus.clear();
+    dlgFields.clear();
+    return box;
+}
+
+lv_obj_t *MtDarkUI::dialogButton(lv_obj_t *parent, const char *txt, bool primary, bool danger)
+{
+    lv_color_t fg = danger ? col::red() : (primary ? col::emerald() : col::muted());
+    lv_color_t bg = danger ? col::redDim() : (primary ? col::emeraldDim() : col::card());
+    lv_obj_t *b = makeButton(parent, LV_SIZE_CONTENT, 28, txt, fg, bg, primary || danger ? fg : col::border());
+    lv_obj_set_style_pad_hor(b, 14, 0);
+    lv_obj_add_event_cb(b, onKey, LV_EVENT_KEY, this);
+    dlgFocus.push_back(b);
+    return b;
+}
+
+static lv_obj_t *dialogButtonRow(lv_obj_t *box)
+{
+    lv_obj_t *row = lv_obj_create(box);
+    noPad(row);
+    lv_obj_set_size(row, lv_pct(100), LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(row, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(row, 8, 0);
+    return row;
+}
+
+void MtDarkUI::closeDialog()
+{
+    if (!dlg)
+        return;
+    lv_obj_t *d = dlg;
+    dlg = nullptr;
+    dlgFocus.clear();
+    dlgFields.clear();
+    lv_obj_delete_async(d); // we may be inside one of its event callbacks
+    rebuildGroup();
+    if (dlgReturnFocus && current == TabSetup && group) {
+        lv_group_focus_obj(dlgReturnFocus);
+        lv_obj_scroll_to_view(dlgReturnFocus, LV_ANIM_OFF);
+    }
+}
+
+void MtDarkUI::showChoice(const char *title, const char *note, const std::vector<std::string> &options, int current_,
+                          std::function<void(int)> onPick)
+{
+    lv_obj_t *box = openDialog(title, note);
+    dlgPick = std::move(onPick);
+    lv_obj_t *list = lv_obj_create(box);
+    noPad(list);
+    lv_obj_set_size(list, lv_pct(100), LV_SIZE_CONTENT);
+    // keep title + note + list + buttons inside the 240 px screen
+    lv_obj_set_style_max_height(list, (note && *note) ? (strlen(note) > 48 ? 70 : 92) : 128, 0);
+    lv_obj_set_scrollable(list, true);
+    lv_obj_set_scroll_dir(list, LV_DIR_VER);
+    lv_obj_set_flex_flow(list, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(list, 3, 0);
+    lv_obj_t *focusFirst = nullptr;
+    for (size_t i = 0; i < options.size(); i++) {
+        const bool on = (int)i == current_;
+        lv_obj_t *b = lv_button_create(list);
+        lv_obj_remove_style_all(b);
+        lv_obj_set_size(b, lv_pct(100), 26);
+        lv_obj_set_style_radius(b, 5, 0);
+        lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
+        lv_obj_set_style_bg_color(b, on ? col::emeraldDim() : col::card(), 0);
+        lv_obj_set_style_bg_color(b, col::cardActive(), LV_STATE_FOCUS_KEY);
+        lv_obj_add_style(b, &stFocus, LV_STATE_FOCUS_KEY);
+        lv_obj_set_style_pad_hor(b, 8, 0);
+        lv_obj_set_user_data(b, (void *)(uintptr_t)i);
+        lv_obj_t *l = makeLabel(b, F12, on ? col::emerald() : col::text(), options[i].c_str());
+        lv_obj_align(l, LV_ALIGN_LEFT_MID, 0, 0);
+        if (on) {
+            lv_obj_t *ck = makeLabel(b, F10, col::emerald(), LV_SYMBOL_OK);
+            lv_obj_align(ck, LV_ALIGN_RIGHT_MID, 0, 0);
+            focusFirst = b;
+        }
+        lv_obj_add_event_cb(b, onKey, LV_EVENT_KEY, this);
+        lv_obj_add_event_cb(
+            b,
+            [](lv_event_t *e) {
+                MtDarkUI &ui = MtDarkUI::instance();
+                int idx = (int)(uintptr_t)lv_obj_get_user_data(lv_event_get_target_obj(e));
+                auto pick = ui.dlgPick;
+                ui.closeDialog();
+                if (pick)
+                    pick(idx);
+            },
+            LV_EVENT_CLICKED, nullptr);
+        dlgFocus.push_back(b);
+    }
+    lv_obj_t *row = dialogButtonRow(box);
+    lv_obj_t *cancel = dialogButton(row, "ANNULLA", false, false);
+    lv_obj_add_event_cb(
+        cancel, [](lv_event_t *) { MtDarkUI::instance().closeDialog(); }, LV_EVENT_CLICKED, nullptr);
+    rebuildGroup();
+    if (focusFirst) {
+        lv_group_focus_obj(focusFirst);
+        lv_obj_scroll_to_view(focusFirst, LV_ANIM_OFF);
+    }
+}
+
+void MtDarkUI::showConfirm(const char *title, const char *message, const char *okText, bool danger,
+                           std::function<void()> onOk)
+{
+    lv_obj_t *box = openDialog(title, nullptr);
+    dlgOk = std::move(onOk);
+    lv_obj_t *m = makeLabel(box, F12, col::text(), message);
+    lv_label_set_long_mode(m, LV_LABEL_LONG_MODE_WRAP);
+    lv_obj_set_width(m, lv_pct(100));
+    lv_obj_t *row = dialogButtonRow(box);
+    lv_obj_t *cancel = dialogButton(row, "ANNULLA", false, false);
+    lv_obj_add_event_cb(
+        cancel, [](lv_event_t *) { MtDarkUI::instance().closeDialog(); }, LV_EVENT_CLICKED, nullptr);
+    lv_obj_t *ok = dialogButton(row, okText, !danger, danger);
+    lv_obj_add_event_cb(
+        ok,
+        [](lv_event_t *) {
+            MtDarkUI &ui = MtDarkUI::instance();
+            auto f = ui.dlgOk;
+            ui.closeDialog();
+            if (f)
+                f();
+        },
+        LV_EVENT_CLICKED, nullptr);
+    rebuildGroup();
+    lv_group_focus_obj(cancel); // safe default: Enter right away does nothing harmful
+}
+
+void MtDarkUI::showText(const char *title, const char *note, const std::vector<std::string> &labels,
+                        const std::vector<std::string> &values, const std::vector<int> &maxLen, int passwordField,
+                        std::function<void(const std::vector<std::string> &)> onOk)
+{
+    lv_obj_t *box = openDialog(title, note);
+    dlgTextOk = std::move(onOk);
+    for (size_t i = 0; i < labels.size(); i++) {
+        makeLabel(box, F12, col::muted(), labels[i].c_str());
+        lv_obj_t *ta = lv_textarea_create(box);
+        lv_obj_remove_style_all(ta);
+        lv_obj_add_style(ta, &stCard, 0);
+        lv_obj_set_style_pad_ver(ta, 5, 0);
+        lv_obj_set_size(ta, lv_pct(100), 28);
+        lv_textarea_set_one_line(ta, true);
+        lv_textarea_set_max_length(ta, i < maxLen.size() ? maxLen[i] : 32);
+        if ((int)i == passwordField)
+            lv_textarea_set_password_mode(ta, true);
+        lv_textarea_set_text(ta, i < values.size() ? values[i].c_str() : "");
+        lv_obj_set_style_text_font(ta, F12, 0);
+        lv_obj_set_style_text_color(ta, col::text(), 0);
+        lv_obj_set_style_border_color(ta, col::emerald(), LV_STATE_FOCUSED);
+        lv_obj_set_style_border_color(ta, col::emerald(), LV_PART_CURSOR);
+        lv_obj_set_style_border_width(ta, 0, LV_PART_CURSOR); // cursor only in the focused field
+        lv_obj_set_style_border_width(ta, 1, (lv_style_selector_t)LV_PART_CURSOR | LV_STATE_FOCUSED);
+        lv_obj_set_style_border_side(ta, LV_BORDER_SIDE_LEFT, LV_PART_CURSOR);
+        lv_obj_set_style_bg_opa(ta, LV_OPA_TRANSP, LV_PART_CURSOR);
+        lv_obj_add_event_cb(ta, onKey, LV_EVENT_KEY, this);
+        // Enter: next field, or OK on the last one
+        lv_obj_add_event_cb(
+            ta,
+            [](lv_event_t *e) {
+                MtDarkUI &ui = MtDarkUI::instance();
+                lv_obj_t *t = lv_event_get_target_obj(e);
+                for (size_t k = 0; k + 1 < ui.dlgFields.size(); k++)
+                    if (ui.dlgFields[k] == t) {
+                        lv_group_focus_obj(ui.dlgFields[k + 1]);
+                        lv_group_set_editing(ui.group, true);
+                        return;
+                    }
+                std::vector<std::string> out;
+                for (lv_obj_t *f : ui.dlgFields)
+                    out.push_back(lv_textarea_get_text(f));
+                auto ok = ui.dlgTextOk;
+                ui.closeDialog();
+                if (ok)
+                    ok(out);
+            },
+            LV_EVENT_READY, nullptr);
+        dlgFields.push_back(ta);
+        dlgFocus.push_back(ta);
+    }
+    lv_obj_t *row = dialogButtonRow(box);
+    lv_obj_t *cancel = dialogButton(row, "ANNULLA", false, false);
+    lv_obj_add_event_cb(
+        cancel, [](lv_event_t *) { MtDarkUI::instance().closeDialog(); }, LV_EVENT_CLICKED, nullptr);
+    lv_obj_t *ok = dialogButton(row, "SALVA", true, false);
+    lv_obj_add_event_cb(
+        ok,
+        [](lv_event_t *) {
+            MtDarkUI &ui = MtDarkUI::instance();
+            std::vector<std::string> out;
+            for (lv_obj_t *f : ui.dlgFields)
+                out.push_back(lv_textarea_get_text(f));
+            auto f = ui.dlgTextOk;
+            ui.closeDialog();
+            if (f)
+                f(out);
+        },
+        LV_EVENT_CLICKED, nullptr);
+    rebuildGroup();
+    if (!dlgFields.empty()) {
+        lv_group_focus_obj(dlgFields[0]);
+        lv_group_set_editing(group, true);
+    }
+}
+
+void MtDarkUI::showMessage(const char *title, const char *message)
+{
+    lv_obj_t *box = openDialog(title, nullptr);
+    lv_obj_t *m = makeLabel(box, F12, col::text(), message);
+    lv_label_set_long_mode(m, LV_LABEL_LONG_MODE_WRAP);
+    lv_obj_set_width(m, lv_pct(100));
+    lv_obj_t *row = dialogButtonRow(box);
+    lv_obj_t *ok = dialogButton(row, "OK", true, false);
+    lv_obj_add_event_cb(
+        ok, [](lv_event_t *) { MtDarkUI::instance().closeDialog(); }, LV_EVENT_CLICKED, nullptr);
+    rebuildGroup();
+    lv_group_focus_obj(ok);
+}
+
+void MtDarkUI::showBusy(const char *title, const char *message)
+{
+    lv_obj_t *box = openDialog(title, nullptr);
+    lv_obj_t *m = makeLabel(box, F12, col::text(), message);
+    lv_label_set_long_mode(m, LV_LABEL_LONG_MODE_WRAP);
+    lv_obj_set_width(m, lv_pct(100));
+    rebuildGroup();
 }
 
 // ============================================================================ tick
