@@ -204,9 +204,12 @@ Verificato sul PC reale (5 dicembre 2026):
   esterne (Adafruit, LovyanGFX, PNGdec, NimBLE…) o di file originali Meshtastic; nessuno nei file
   di questo progetto.
 
+- **Prova sul T-Deck Plus riuscita**: firmware caricato, interfaccia veloce, analizzatore di
+  spettro funzionante.
+
 Ancora da fare:
-- **La prova sul T-Deck Plus** (caricamento e collaudo). Se qualcosa non va, apri una *Issue*
-  nella repo con le ultime 30–40 righe del terminale.
+- Provare sull'hardware la scheda SETUP con le impostazioni complete. Se qualcosa non va, apri una
+  *Issue* nella repo con una foto dello schermo o le ultime 30–40 righe del terminale.
 
 Cose da controllare alla prima prova:
 1. Il nodo compare e la lista NODI si popola (serve qualche minuto di ascolto).

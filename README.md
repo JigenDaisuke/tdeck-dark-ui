@@ -38,7 +38,9 @@ resta pienamente compatibile con la rete Meshtastic, l'app e le altre funzioni.
 - ✅ **Compila per ESP32-S3**: build completa riuscita il 5 dicembre 2026 su Windows 11 con
   VS Code + pioarduino IDE (PlatformIO Core 6.2.0), **0 errori**; i 74 avvisi sono tutti di
   librerie esterne o di file originali Meshtastic, nessuno nel codice di questo progetto.
-- ⏳ **Prova sul T-Deck Plus in corso**: caricamento e collaudo sull'hardware non ancora completati.
+- ✅ **Provato sul T-Deck Plus** (5 dicembre 2026): l'interfaccia è **veloce** e l'**analizzatore di
+  spettro funziona**.
+- ⏳ **Da provare sull'hardware**: la nuova scheda SETUP con le impostazioni complete.
 
 Usalo a tuo rischio e segnala i problemi nelle *Issues*.
 
