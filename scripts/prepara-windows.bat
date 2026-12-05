@@ -23,7 +23,7 @@ cd /d "%BASE%" || goto err
 
 git config --global core.longpaths true
 
-echo  [1/4] Scarico TDeck Dark UI (patch)...
+echo  [1/5] Scarico TDeck Dark UI (patch)...
 if exist "tdeck-dark-ui\.git" (
   git -C tdeck-dark-ui pull --ff-only || goto err
 ) else (
@@ -31,7 +31,7 @@ if exist "tdeck-dark-ui\.git" (
 )
 
 echo.
-echo  [2/4] Scarico il firmware Meshtastic (qualche minuto)...
+echo  [2/5] Scarico il firmware Meshtastic (qualche minuto)...
 if not exist "firmware\.git" (
   git clone https://github.com/meshtastic/firmware.git || goto err
 )
@@ -43,7 +43,7 @@ git -c user.name="TDeck Dark UI" -c user.email=tdeck@localhost am "%BASE%\tdeck-
 cd /d "%BASE%"
 
 echo.
-echo  [3/4] Scarico device-ui...
+echo  [3/5] Scarico device-ui...
 if not exist "device-ui\.git" (
   git clone https://github.com/meshtastic/device-ui.git || goto err
 )
@@ -54,10 +54,24 @@ git -c user.name="TDeck Dark UI" -c user.email=tdeck@localhost am "%BASE%\tdeck-
 cd /d "%BASE%"
 
 echo.
-echo  [4/4] Fatto!
+echo  [4/5] Blocco pioarduino alla versione 6.2.0 - bug della 6.2.0.post1...
+if not exist "%USERPROFILE%\.platformio" mkdir "%USERPROFILE%\.platformio"
+set "PIOC=%USERPROFILE%\.platformio\pioarduino-constraints.txt"
+> "%PIOC%" echo pioarduino==6.2.0
+setx UV_CONSTRAINT "%PIOC%" >nul
+if exist "%USERPROFILE%\.platformio\penv\Scripts\python.exe" (
+  "%USERPROFILE%\.platformio\penv\Scripts\python.exe" -m pip install --force-reinstall "pioarduino==6.2.0" || goto err
+) else (
+  echo  pioarduino IDE non ha ancora installato i suoi strumenti.
+  echo  Apri VS Code una volta, aspetta che pioarduino finisca, chiudilo e rilancia questo file.
+)
+
+echo.
+echo  [5/5] Fatto!
 echo.
 echo  Ora apri Visual Studio Code, File - Apri cartella - %BASE%\firmware
 echo  e compila l'ambiente "t-deck-mtdark".
+echo  La prima compilazione dura circa un'ora e mezza: imposta la sospensione del PC su Mai.
 echo.
 pause
 exit /b 0

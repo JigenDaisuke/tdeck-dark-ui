@@ -29,8 +29,13 @@ resta pienamente compatibile con la rete Meshtastic, l'app e le altre funzioni.
 
 ## Stato
 
-⚠️ **Sperimentale.** Il codice compila contro le librerie reali (LVGL 9.6, device-ui, firmware,
-RadioLib) e le schermate sono render reali, ma **la prima prova su hardware è in corso**.
+⚠️ **Sperimentale.**
+
+- ✅ **Compila per ESP32-S3**: build completa riuscita il 5 dicembre 2026 su Windows 11 con
+  VS Code + pioarduino IDE (PlatformIO Core 6.2.0), **0 errori**; i 74 avvisi sono tutti di
+  librerie esterne o di file originali Meshtastic, nessuno nel codice di questo progetto.
+- ⏳ **Prova sul T-Deck Plus in corso**: caricamento e collaudo sull'hardware non ancora completati.
+
 Usalo a tuo rischio e segnala i problemi nelle *Issues*.
 
 Versioni di riferimento:
@@ -42,10 +47,17 @@ Versioni di riferimento:
 
 ## Installazione facile su Windows
 
-1. Installa **Git for Windows**, **Visual Studio Code** e l'estensione **PlatformIO IDE**.
+1. Installa **Git for Windows**, **Visual Studio Code** e l'estensione **pioarduino IDE**
+   (non "PlatformIO IDE": il firmware usa la piattaforma pioarduino, e le due estensioni non possono
+   stare attive insieme).
 2. Scarica [`scripts/prepara-windows.bat`](https://github.com/JigenDaisuke/tdeck-dark-ui/raw/main/scripts/prepara-windows.bat) e aprilo con un doppio clic:
-   prepara tutto in `C:\meshtastic` (firmware, device-ui e patch applicate).
+   prepara tutto in `C:\meshtastic` (firmware, device-ui e patch applicate) e blocca pioarduino
+   alla versione 6.2.0 (vedi [Problemi noti](docs/INSTALLAZIONE.md#problemi-noti-e-soluzioni)).
+   Lancialo con VS Code **chiuso**.
 3. In VS Code apri la cartella `C:\meshtastic\firmware`, scegli l'ambiente **`t-deck-mtdark`** e compila.
+   La **prima** compilazione scarica e prepara tutto: conta **1–1,5 ore**.
+
+Qualcosa non va? Leggi **[Problemi noti e soluzioni](docs/INSTALLAZIONE.md#problemi-noti-e-soluzioni)**.
 
 ## Installazione (in breve, da terminale)
 

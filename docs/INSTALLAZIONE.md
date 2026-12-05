@@ -54,8 +54,9 @@ Funziona anche il touch.
 
 1. **Git for Windows** – <https://git-scm.com/download/win> (opzioni predefinite).
 2. **Visual Studio Code** – <https://code.visualstudio.com/>.
-3. In VS Code: icona *Estensioni* → cerca **PlatformIO IDE** → *Installa*. Attendi che finisca
-   (installa da solo Python e gli strumenti).
+3. In VS Code: icona *Estensioni* → cerca **pioarduino IDE** → *Installa*. Attendi che finisca
+   (installa da solo Python e gli strumenti). **Non** installare anche "PlatformIO IDE": le due
+   estensioni non possono stare attive insieme e il firmware usa la piattaforma pioarduino.
 
 Apri **Git Bash** e abilita i percorsi lunghi (il firmware ne ha molti):
 
@@ -105,12 +106,16 @@ Se `git am` chiede nome ed email, imposta `git config --global user.name "Il tuo
 
 ### 4. Compilare
 
-1. VS Code → *File → Apri cartella…* → `C:\meshtastic\firmware`.
-2. Barra blu in basso: clic sull'ambiente (`Default (firmware)`) → scegli **`env:t-deck-mtdark`**.
+1. VS Code → *File → Apri cartella…* → `C:\meshtastic\firmware`. Se compare l'avviso
+   *"Reopen in Container"*, chiudilo (vedi Problemi noti).
+2. Barra blu in basso: clic sull'ambiente (`Default (firmware)`). Nella casella che si apre in
+   alto scrivi **`mtdark`** e scegli **`env:t-deck-mtdark`** (gli ambienti sono centinaia).
 3. Clic sulla **spunta ✓ (Build)**.
 
-La prima compilazione scarica il toolchain ESP32 (circa 1 GB): conta 15–30 minuti.
-Le successive durano pochi minuti.
+La **prima** compilazione scarica Arduino core, librerie ESP32 ed ESP-IDF e ricompila le librerie
+di sistema: sul PC di prova ha richiesto circa **1 ora e mezza**. Durante l'attesa imposta la
+**sospensione** del PC su *Mai* (Impostazioni → Sistema → Alimentazione): se il PC va in
+sospensione la compilazione si ferma. Alla fine il terminale scrive **SUCCESS** in verde.
 
 In alternativa, dal terminale PlatformIO: `pio run -e t-deck-mtdark`
 
@@ -176,9 +181,15 @@ Cosa ho verificato:
 - Ho provato con la tastiera simulata la navigazione e l'invio di un messaggio, e la modifica
   del Setup.
 
-Cosa **non** ho potuto fare da qui:
-- **La compilazione completa per ESP32 e la prova sul T-Deck.** È il primo passo da fare da te.
-  Se la build si ferma, apri una *Issue* nella repo con le ultime 30–40 righe del terminale.
+Verificato sul PC reale (5 dicembre 2026):
+- **Compilazione completa per ESP32-S3 riuscita**, ambiente `t-deck-mtdark`, Windows 11,
+  pioarduino IDE con PlatformIO Core 6.2.0: **0 errori**. I 74 avvisi sono tutti di librerie
+  esterne (Adafruit, LovyanGFX, PNGdec, NimBLE…) o di file originali Meshtastic; nessuno nei file
+  di questo progetto.
+
+Ancora da fare:
+- **La prova sul T-Deck Plus** (caricamento e collaudo). Se qualcosa non va, apri una *Issue*
+  nella repo con le ultime 30–40 righe del terminale.
 
 Cose da controllare alla prima prova:
 1. Il nodo compare e la lista NODI si popola (serve qualche minuto di ascolto).
@@ -186,6 +197,55 @@ Cose da controllare alla prima prova:
 3. SCAN: compare lo spettro. Se vedi "Bridge firmware non attivo", la patch firmware non è
    stata applicata.
 4. Dopo aver aperto e chiuso SCAN, i messaggi continuano ad arrivare.
+
+## Problemi noti e soluzioni
+
+Tutti incontrati durante la prima compilazione reale, con la soluzione che ha funzionato.
+
+### "The PlatformIO IDE extension is also installed… Which extension do you want to keep active?"
+Hai installate sia **PlatformIO IDE** sia **pioarduino IDE**. Scegli **pioarduino IDE**, poi in
+*Estensioni* **disinstalla PlatformIO IDE** e riavvia VS Code.
+
+### `IncompatiblePlatform: … not compatible with PlatformIO Core v6.2.0-post.1 and depends on PlatformIO Core >=6.2.0`
+Bug noto di pioarduino (issue
+[pioarduino/platform-espressif32#563](https://github.com/pioarduino/platform-espressif32/issues/563)):
+la versione 6.2.0.post1 viene letta come *più vecchia* della 6.2.0 e la piattaforma la rifiuta.
+Va installata la 6.2.0 e bloccata lì. Lo script `prepara-windows.bat` lo fa da solo; a mano, con
+VS Code aperto, menu *Terminale → Nuovo terminale* e incolla:
+
+```powershell
+$c="$env:USERPROFILE\.platformio\pioarduino-constraints.txt"; Set-Content $c "pioarduino==6.2.0"; [Environment]::SetEnvironmentVariable("UV_CONSTRAINT",$c,"User"); $env:UV_CONSTRAINT=$c; & "$env:USERPROFILE\.platformio\penv\Scripts\python.exe" -m pip install --force-reinstall "pioarduino==6.2.0"; & "$env:USERPROFILE\.platformio\penv\Scripts\platformio.exe" --version
+```
+
+L'ultima riga deve dire **PlatformIO Core, version 6.2.0** (senza "post"). Poi chiudi e riapri
+VS Code. Quando pioarduino pubblicherà la versione corretta della piattaforma, il blocco si potrà
+togliere eliminando la variabile d'ambiente utente `UV_CONSTRAINT`.
+
+### `MissingPackageManifestError: Could not find one of 'package.json' manifest files in the package`
+Un pacchetto è stato scaricato a metà durante un tentativo fallito (da noi era l'Arduino core).
+Controlla in `C:\Users\<utente>\.platformio\packages` quale cartella **non** contiene
+`package.json` (da noi: `framework-arduinoespressif32`), eliminala e ricompila: verrà riscaricata.
+
+```powershell
+Remove-Item -Recurse -Force "$env:USERPROFILE\.platformio\packages\framework-arduinoespressif32"
+```
+
+### "Folder contains a Dev Container configuration file. Reopen folder to develop in a container"
+Chiudi l'avviso (X o *Don't Show Again*). **Non** usare *Reopen in Container*: servirebbe Docker
+e scaricherebbe parecchi GB inutilmente.
+
+### "You don't have permissions to push to meshtastic/firmware… create a fork?"
+Clicca **Cancel**. Arriva dal pulsante di sincronizzazione di Git (accanto al nome del branch in
+basso a sinistra), non serve per compilare. Il nome del branch deve restare **mtdark**.
+
+### La compilazione sembra ferma su "Unpacking 100%"
+Non è ferma: l'archivio delle librerie ESP32 è enorme e su Windows l'antivirus controlla ogni file
+estratto. Possono servire 10–15 minuti.
+
+### L'Upload ricompila tutto da capo
+Può succedere che pioarduino rilevi cambiamenti nella configurazione dei componenti
+("*Session completed with N changes*") e ricompili tutto prima di caricare. Lascialo finire senza
+interrompere: il caricamento vero e proprio dura circa un minuto.
 
 ## Cosa non c'è (ancora) rispetto alla MUI originale
 
